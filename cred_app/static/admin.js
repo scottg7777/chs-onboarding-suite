@@ -1,0 +1,199 @@
+/* Cred Implementation admin. Sensitive values arrive only as masks; "Reveal" fetches one value at a time (audit-logged). */
+(() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const md = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.slice(0, 10).split("-"); return `${m}-${d}-${y}`; };
+  const local = (iso) => iso ? new Date(iso).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }) + " PT" : "—";
+  let STATUSES = ["Not Started", "In Progress", "Blocked", "Complete", "N/A"];
+  let ESTAT = ["Not Started", "Submitted", "In Process", "Approved", "Denied", "Closed", "N/A"];
+  let current = null, tab = "tasks";
+
+  async function api(method, path, body) {
+    const r = await fetch(path, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); throw new Error(d.detail || "Please sign in."); }
+    if (!r.ok) throw new Error(d.detail || "Something went wrong.");
+    return d;
+  }
+  function showLogin() { $("#login").classList.remove("hidden"); $("#dash").classList.add("hidden"); $("#logout").classList.add("hidden"); }
+  async function showDash(me) {
+    if (me?.task_statuses) { STATUSES = me.task_statuses; ESTAT = me.enrollment_statuses; }
+    $("#login").classList.add("hidden"); $("#dash").classList.remove("hidden"); $("#logout").classList.remove("hidden");
+    loadList();
+    api("GET", "/cred/api/admin/customers").then((d) => {
+      $("#i-cust").insertAdjacentHTML("beforeend", d.customers.map((c) => `<option value="${c.id}">${esc(c.practice_name)} (#${c.id})</option>`).join(""));
+    }).catch(() => {});
+  }
+  async function loadList() {
+    const d = await api("GET", "/cred/api/admin/submissions");
+    $("#list").innerHTML = d.submissions.length ? `<table class="inv"><thead><tr><th>#</th><th>Practice</th><th>Status</th><th>Completeness</th><th>Opening date</th><th>Tasks</th><th>Enrollments approved</th><th>Customer / deal</th><th>Updated</th><th></th></tr></thead><tbody>${d.submissions.map((s) => `
+      <tr><td>${s.id}</td><td><b>${esc(s.practice || "(not entered yet)")}</b>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}<br><span class="muted">${esc(s.contact)} · ${esc(s.source)}${s.edit_count ? ` · edited ${s.edit_count}×` : ""}</span></td>
+      <td><span class="status ${s.status}">${esc(s.status)}</span></td>
+      <td><div class="meter"><span data-w="${s.completeness_pct}"></span></div>${s.completeness_pct}%</td>
+      <td>${md(s.opening_date)}${s.opening_risk ? `<br><span class="pill bad">risk · all effective ${md(s.earliest_all_effective)}</span>` : ""}</td>
+      <td>${s.tasks_total ? `${s.tasks_done}/${s.tasks_total}` : "—"}</td><td>${s.enrollments_total ? `${s.enrollments_approved}/${s.enrollments_total}` : "—"}</td>
+      <td>${s.customer_link ? esc(s.customer_link.customer_practice_name || "") + (s.customer_link.customer_id ? ` (#${s.customer_link.customer_id})` : "") + (s.customer_link.deal_id ? `<br><span class="muted">deal ${s.customer_link.deal_id}</span>` : "") : "—"}</td>
+      <td>${local(s.updated_at)}</td><td><button class="btn btn-ghost btn-small" data-open="${s.id}" type="button">Open</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No forms yet.</p>';
+    $("#list").querySelectorAll(".meter>span").forEach((el) => { el.style.width = el.dataset.w + "%"; });
+  }
+  async function openDetail(id) { current = await api("GET", `/cred/api/admin/submissions/${id}`); renderDetail(); }
+
+  const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v && v.__html ? v.__html : esc(v || "—")}</dd>`).join("")}</dl>`;
+  const secureCell = (path) => { const m = current.masks[path]; return { __html: m ? `<span data-revealed="${esc(path)}">${esc(m)}</span><button class="btn-link reveal" type="button" data-reveal="${esc(path)}">Reveal (logged)</button>` : "—" }; };
+
+  function renderDetail() {
+    const d = current, s = d.summary, a = d.answers, Lb = (v) => d.labels[v] || v || "—";
+    const tasks = d.tasks, inf = d.info_needed;
+    const open = tasks.filter((t) => !["Complete", "N/A"].includes(t.status)).length;
+    const cust = tasks.filter((t) => t.owner_role === "Customer" && !["Complete", "N/A"].includes(t.status)).length;
+    let html = `<div class="toolbar"><h2 class="grow">#${s.id} · ${esc(s.practice || "(no name yet)")}</h2>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}<span class="status ${s.status}">${esc(s.status)}</span><span class="spacer"></span>
+      ${s.status === "submitted" ? '<button class="btn btn-teal btn-small" data-act="verify" type="button">Mark verified (CRED-01)</button>' : ""}
+      ${["submitted", "verified"].includes(s.status) ? '<button class="btn btn-ghost btn-small" data-act="reopen" type="button">Reopen for customer edits</button><button class="btn btn-ghost btn-small" data-act="regen" type="button">Regenerate tasks</button>' : ""}
+      <button class="btn btn-ghost btn-small" data-act="npi" type="button">Run NPI checks</button>
+      <a class="btn btn-ghost btn-small" href="/cred/api/admin/submissions/${s.id}/tasks.xlsx">Tasks XLSX</a><a class="btn btn-ghost btn-small" href="/cred/api/admin/submissions/${s.id}/submission.xlsx">Full XLSX</a>
+      ${s.is_test ? '<button class="btn btn-ghost btn-small" data-act="delete" type="button">Delete (test)</button>' : ""}</div>
+      <p class="muted">Customer link: <code>${esc(s.link)}</code> · submitted ${local(s.submitted_at)} · completeness ${s.completeness_pct}%${s.edit_count ? ` · edited after submit ${s.edit_count}×` : ""}</p>`;
+    if (s.opening_risk) html += `<div class="risk-banner">⚠️ Opening-date risk: practice opens ${md(s.opening_date)}, all enrollments expected effective ${md(s.earliest_all_effective)}. See task CRED-00.</div>`;
+    html += `<div class="kpis"><div class="kpi"><b>${tasks.length}</b><span>tasks</span></div><div class="kpi"><b>${open}</b><span>open</span></div><div class="kpi"><b>${cust}</b><span>waiting on customer</span></div>
+      <div class="kpi"><b>${inf.total}</b><span>info still needed</span></div><div class="kpi"><b>${s.enrollments_approved}/${s.enrollments_total}</b><span>enrollments approved</span></div><div class="kpi"><b>${md(s.earliest_all_effective)}</b><span>all effective (plan)</span></div></div>`;
+    const tabs = [["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["audit", "Audit"]];
+    html += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
+    if (tab === "tasks") {
+      if (!tasks.length) html += `<p class="muted">The task list is generated when the customer submits the form.</p>`;
+      else {
+        let ms = "";
+        html += `<div class="tablewrap"><table class="tasks"><thead><tr><th>ID</th><th>Task</th><th>Owner</th><th>Named owner</th><th>Depends on</th><th>BD</th><th>Start</th><th>Due</th><th>Status</th></tr></thead><tbody>`;
+        for (const t of tasks) {
+          if (t.milestone + t.phase !== ms) { ms = t.milestone + t.phase; html += `<tr class="ms"><td colspan="9">${esc(t.milestone)} · ${esc(t.phase)}</td></tr>`; }
+          html += `<tr class="${t.task_code === "CRED-00" ? "risk" : t.status === "Complete" ? "done" : ""}"><td>${esc(t.task_code)}</td>
+            <td>${esc(t.title)}<div class="rule">${esc(t.rule || "")}${t.kickoff_ref ? " · kickoff " + esc(t.kickoff_ref) : ""}</div>${t.notes ? `<div class="rule">📝 ${esc(t.notes)}</div>` : ""}</td>
+            <td>${esc(t.owner_role)}</td><td><input type="text" value="${esc(t.named_owner || "")}" data-owner="${t.id}" placeholder="name" aria-label="Named owner for ${esc(t.task_code)}"></td>
+            <td>${esc((t.depends_on || "").split(",").join(", "))}</td><td>${t.duration_bd}</td><td>${md(t.start_date)}</td><td>${md(t.due_date)}</td>
+            <td><select data-status="${t.id}" aria-label="Status for ${esc(t.task_code)}">${STATUSES.map((x) => `<option ${x === t.status ? "selected" : ""}>${x}</option>`).join("")}</select></td></tr>`;
+        }
+        html += `</tbody></table></div>`;
+      }
+    } else if (tab === "info") {
+      const list = (items) => `<ul>${items.map((i) => `<li>${esc(i.message)} <span class="muted">(${esc(i.path)})</span></li>`).join("")}</ul>`;
+      html += inf.count_note ? `<div class="risk-banner">${esc(inf.count_note)}</div>` : "";
+      html += `<div class="review-sec"><h3>Group</h3>${inf.group.length ? list(inf.group) : '<p class="muted">Nothing outstanding.</p>'}</div>`;
+      html += inf.providers.map((p) => `<div class="review-sec"><h3>Provider: ${esc(p.name)}</h3>${list(p.items)}</div>`).join("") || '<div class="review-sec"><h3>Providers</h3><p class="muted">Nothing outstanding.</p></div>';
+      html += `<div class="review-sec"><h3>CAQH note to the Account Manager</h3>${inf.caqh_note_to_am.length ? `<ul>${inf.caqh_note_to_am.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : '<p class="muted">No CAQH follow-up needed.</p>'}</div>`;
+    } else if (tab === "matrix") {
+      html += d.enrollments.length ? `<div class="tablewrap"><table class="tasks matrix"><thead><tr><th>Payer</th><th>Program</th><th>Enrollee</th><th>Type</th><th>Status</th><th>Submitted</th><th>Last follow-up</th><th>Effective</th><th>Payer ID</th><th>Notes</th></tr></thead><tbody>${d.enrollments.map((e) => `
+        <tr><td>${esc(e.payer_name)}</td><td>${esc(e.program)}</td><td>${esc(e.enrollee_name || e.enrollee)}</td><td>${esc(e.kind || "")}</td>
+        <td class="s-${esc(e.status)}"><select data-enr="${e.id}" data-k="status">${ESTAT.map((x) => `<option ${x === e.status ? "selected" : ""}>${x}</option>`).join("")}</select></td>
+        ${["submitted_date", "last_follow_up", "effective_date"].map((k) => `<td><input type="date" data-enr="${e.id}" data-k="${k}" value="${esc(e[k] || "")}"></td>`).join("")}
+        <td><input type="text" data-enr="${e.id}" data-k="payer_provider_id" value="${esc(e.payer_provider_id || "")}"></td><td><input type="text" data-enr="${e.id}" data-k="notes" value="${esc(e.notes || "")}"></td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">Generated with the task list when the form is submitted.</p>';
+    } else if (tab === "answers") {
+      const b = a.business, si = a.situation, pr = a.practice, cv = a.coverage, bk = a.banking;
+      const n = +a.owners.count || 0;
+      html += `<div class="review-sec"><h3>About & business</h3>${kv([["Contact", `${a.contact.name} · ${a.contact.email} · ${a.contact.phone}`], ["Situation", Lb(si.kind) + (si.other ? " · " + si.other : "")], ["Medicare / Medicaid / CA", `${Lb(si.medicare)} / ${Lb(si.medicaid)} / ${Lb(si.california)}`], ["Legal name", b.legal_name], ["TIN / EIN", secureCell("business.tin")], ["Entity", Lb(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : Lb(b.dba_yn)], ["Business license", `${Lb(b.license)} ${b.license_number} ${b.license_state} ${md(b.license_exp)}`], ["Specialty", b.specialty], ["Opening date", md(b.opening_date)], ["Group NPI", b.npi_status === "have" ? b.type2_npi : Lb(b.npi_status)], ["EHR", b.ehr], ["Billing", b.billing_agency]])}</div>
+        <div class="review-sec"><h3>Owners & officials</h3>${a.owners.list.slice(0, n).map((o, i) => kv([[`Owner ${i + 1}`, `${o.name} · ${o.title} · ${o.pct}%`], ["DOB", secureCell(`owners.${o.uid}.dob`)], ["SSN", secureCell(`owners.${o.uid}.ssn`)], ["Born", `${o.birth_city}, ${o.birth_state} ${o.birth_country}`], ["Home street", secureCell(`owners.${o.uid}.home_street`)], ["Home city", `${o.home_city}, ${o.home_state} ${o.home_zip}`]])).join("")}
+          ${kv([["Authorized signer", /^\d+$/.test(a.signer.mode || "") ? `Owner ${+a.signer.mode + 1}` : `${a.signer.name} · ${a.signer.title} · ${a.signer.email} · ${a.signer.phone}`], ["Office manager", `${a.office_manager.name} · ${a.office_manager.email} · ${a.office_manager.phone}`]])}</div>
+        <div class="review-sec"><h3>Practice & locations</h3>${kv([["Phone / fax / email", `${pr.phone} / ${pr.fax} / ${pr.email}`], ["Website", pr.website], ["Patient limits", pr.patient_limits], ["Mailing", pr.mailing_same === "Y" ? "Same as primary" : `${pr.mailing.street1}, ${pr.mailing.city}, ${pr.mailing.state} ${pr.mailing.zip}`], ["Remittance", pr.remit_mode === "other" ? `${pr.remit.street1}, ${pr.remit.city}, ${pr.remit.state} ${pr.remit.zip}` : Lb(pr.remit_mode)], ...a.locations.map((l, i) => [`Location ${i + 1}`, `${l.name ? l.name + " · " : ""}${l.street1} ${l.street2}, ${l.city}, ${l.state} ${l.zip} (${l.county}) · lease ${l.landlord || "?"} ${md(l.lease_start)}–${md(l.lease_end)}`])])}</div>
+        <div class="review-sec"><h3>Insurance & banking</h3>${kv([["CLIA", `${Lb(cv.clia)} ${cv.clia_number}`], ["General liability", `${Lb(cv.gl)} ${cv.gl_carrier} ${cv.gl_policy} exp ${md(cv.gl_exp)}`], ["Workers' comp", `${Lb(cv.wc)} ${cv.wc_carrier} ${cv.wc_policy} exp ${md(cv.wc_exp)}`], ["Bank", `${bk.bank_name} · ${bk.account_name} · ${Lb(bk.account_type)}`], ["Routing", secureCell("banking.routing")], ["Account", secureCell("banking.account")]])}</div>
+        <div class="review-sec"><h3>Providers (${a.providers.list.length})</h3>${a.providers.list.map((p, i) => kv([[`Provider ${i + 1}`, `${p.first} ${p.last}, ${p.credentials} · NPI ${p.npi} · ${p.specialty}`], ["DOB", secureCell(`providers.${p.uid}.dob`)], ["SSN", secureCell(`providers.${p.uid}.ssn`)], ["Licenses", p.licenses.map((x) => `${x.state} ${x.number} exp ${md(x.exp)}`).join("; ")], ["DEA / board", `${p.dea_yn === "Y" ? p.dea_number + " exp " + md(p.dea_exp) : Lb(p.dea_yn)} / ${p.board === "Y" ? p.board_name : Lb(p.board)}`], ["CAQH", `${Lb(p.caqh_status)} ${p.caqh_id} · PPS access ${Lb(p.caqh_access)}${p.caqh_login_holder ? " · holder " + p.caqh_login_holder : ""}`], ["Medicare", `PTAN ${p.medicare_ptan || "—"} · PECOS access ${Lb(p.pecos_access)}`], ["Malpractice", `${p.mal_carrier} ${p.mal_policy} ${p.mal_limits} exp ${md(p.mal_exp)}`], ["Education / gaps", `${p.education} · gaps: ${p.gaps}`]])).join("")}</div>
+        <div class="review-sec"><h3>Payers (${d.payers.length})</h3>${kv(d.payers.map((p) => [p.payer_name, `${p.program} · ${p.payer_group || ""} · in network: ${Lb(p.in_network)}${p.stedi_payer_id ? " · " + p.stedi_payer_id : ""}`]))}</div>`;
+    } else if (tab === "checks") {
+      html += `<h3>NPPES checks</h3>${d.npi_checks.length ? `<table class="tasks"><thead><tr><th>NPI</th><th>Used for</th><th>Result</th><th>NPPES name</th><th>Type</th><th>Taxonomy</th><th>Checked</th></tr></thead><tbody>${d.npi_checks.map((x) => `<tr><td>${esc(x.npi)}</td><td>${esc(x.used_for)}</td><td><span class="pill ${x.result === "found" ? "ok" : "bad"}">${esc(x.result)}</span></td><td>${esc(x.nppes_name)}</td><td>${esc(x.enumeration_type)}</td><td>${esc(x.taxonomy)}</td><td>${local(x.checked_at)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">Not run yet.</p>'}
+        <h3 class="mt">Uploads (encrypted at rest)</h3>${d.uploads.length ? `<ul>${d.uploads.map((u) => `<li><b>${esc(u.kind)}${u.ref ? " · " + esc(u.ref) : ""}</b>: <a href="/cred/api/admin/submissions/${s.id}/uploads/${u.id}">${esc(u.name)}</a> (${Math.round(u.size / 1024)} KB)</li>`).join("")}</ul>` : '<p class="muted">None.</p>'}`;
+    } else if (tab === "notes") {
+      const sc = d.scope;
+      html += `<div class="review-sec"><h3>Scope (internal)</h3><div class="scope-grid">
+        <div class="field"><label for="sc-rg">Rec Grp (enroll the group)</label><select id="sc-rg"><option value="" ${sc.rec_group === null ? "selected" : ""}>Auto (from situation)</option><option value="Y" ${sc.rec_group === true ? "selected" : ""}>Yes</option><option value="N" ${sc.rec_group === false ? "selected" : ""}>No</option></select></div>
+        <div class="field"><label for="sc-rp">Rec Prov (providers in scope)</label><input id="sc-rp" type="number" min="0" value="${esc(sc.rec_providers ?? "")}"></div>
+        <div class="field"><label for="sc-pe">Providers expected (deal)</label><input id="sc-pe" type="number" min="0" value="${esc(sc.providers_expected ?? "")}"></div>
+        <div class="field"><label for="sc-pt">Payer target count</label><input id="sc-pt" type="number" min="0" value="${esc(sc.payer_target_count ?? "")}"></div>
+        <div class="field"><label for="sc-ex">Excluded programs</label><input id="sc-ex" type="text" placeholder="e.g. medicaid" value="${esc(sc.excluded_programs)}"></div>
+        <div class="field"><label for="sc-am">Account manager</label><input id="sc-am" type="text" value="${esc(sc.account_manager)}"></div></div>
+        <div class="field"><label for="sc-nar">Narrative</label><textarea id="sc-nar" maxlength="4000">${esc(sc.narrative)}</textarea></div>
+        <label class="inline"><input type="checkbox" id="sc-rcm" ${sc.rcm_also_sold ? "checked" : ""}> RCM also sold (adds the RCM hand-off task)</label>
+        <div class="btn-row"><button class="btn btn-primary btn-small" data-act="scope" type="button">Save scope${s.status !== "draft" ? " & regenerate tasks" : ""}</button></div></div>
+        <div class="review-sec"><h3>Notes log</h3><div class="row-lic"><div class="field"><label for="n-date">Date</label><input id="n-date" type="date"></div><div class="field"><label for="n-ini">Initials</label><input id="n-ini" maxlength="4"></div><div class="field wide"><label for="n-txt">Note</label><input id="n-txt" maxlength="2000"></div><div class="field"><label>&nbsp;</label><button class="btn btn-primary btn-small" data-act="note" type="button">Add</button></div></div>
+        <ul class="notes-log">${d.notes.map((x) => `<li><b>${md(x.at)} ${esc(x.initials)}</b>: ${esc(x.note)} <button class="btn-link" type="button" data-delnote="${x.id}">delete</button></li>`).join("") || '<li class="muted">No notes yet.</li>'}</ul></div>`;
+    } else if (tab === "changes") {
+      html += d.changes.length ? `<table class="tasks"><thead><tr><th>Edit #</th><th>When</th><th>Field</th><th>Change</th><th>Old</th><th>New</th></tr></thead><tbody>${d.changes.map((c) => `<tr><td>${c.edit_no}</td><td>${local(c.at)}</td><td><code>${esc(c.path)}</code></td><td>${esc(c.change)}</td><td class="chg-old">${esc(c.old_value || "")}</td><td class="chg-new">${esc(c.new_value || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No changes after submission.</p>';
+    } else if (tab === "link") {
+      const l = d.link;
+      html += `<p>${l ? `Linked${l.customer_id ? ` to <b>${esc(l.customer_practice_name)}</b> (customer #${l.customer_id})` : ` (deal only: ${esc(l.customer_practice_name || "")})`}${l.deal_id ? `, deal #${l.deal_id}` : ""}${l.project_id ? `, project ${esc(l.project_id)}` : ""} · ${esc(l.match_method)}` : "Not linked to a customers.db customer or deal yet."}</p>
+        <div class="row"><div class="field"><label for="lk-sel">Customer</label><select id="lk-sel"><option value="">Loading…</option></select></div><div class="field"><label for="lk-deal">HubSpot deal ID (optional)</label><input id="lk-deal" inputmode="numeric" value="${esc(l?.deal_id || "")}"></div></div>
+        <div class="btn-row"><button class="btn btn-primary btn-small" data-act="link" type="button">Save link</button>${l ? '<button class="btn btn-ghost btn-small" data-act="unlink" type="button">Unlink</button>' : ""}</div>
+        <p class="hint">customers.db is read-only here; the box sync writes M4/M7, checklist and notes into the customer's Credentialing project.</p>`;
+      setTimeout(loadLinkOptions, 0);
+    } else {
+      html += `<table class="tasks"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>${d.audit.map((x) => `<tr><td>${local(x.at)}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.detail)}</td></tr>`).join("")}</tbody></table>`;
+    }
+    $("#detail").innerHTML = html;
+    $("#detail").classList.remove("hidden");
+  }
+  async function loadLinkOptions() {
+    const [sug, all] = await Promise.all([api("GET", `/cred/api/admin/submissions/${current.summary.id}/link-suggestions`), api("GET", "/cred/api/admin/customers")]);
+    const cur = current.link?.customer_id;
+    const opt = (c) => `<option value="${c.id}" ${c.id === cur ? "selected" : ""}>${esc(c.practice_name)} (#${c.id})</option>`;
+    $("#lk-sel").innerHTML = `<option value="">No customer (deal only)</option>${sug.suggestions.length ? `<optgroup label="Suggested">${sug.suggestions.map(opt).join("")}</optgroup>` : ""}<optgroup label="All customers">${all.customers.map(opt).join("")}</optgroup>`;
+  }
+  async function patchTask(id, body) {
+    const t = await api("PATCH", `/cred/api/admin/tasks/${id}`, body);
+    const i = current.tasks.findIndex((x) => x.id === t.id); current.tasks[i] = t;
+  }
+
+  document.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (ev.target.id === "login-form") {
+      try { await api("POST", "/cred/api/admin/login", { password: $("#pw").value }); $("#pw").value = ""; showDash(await api("GET", "/cred/api/admin/me")); }
+      catch (e) { $("#login-msg").textContent = e.message; }
+    }
+    if (ev.target.id === "invite-form") {
+      const cid = $("#i-cust").value;
+      try {
+        const d = await api("POST", "/cred/api/admin/invites", { practice: $("#i-pr").value, contact_name: $("#i-cn").value, contact_email: $("#i-ce").value, is_test: $("#i-test").checked, customer_id: cid ? +cid : null });
+        $("#new-result").innerHTML = `<div class="resume"><b>Secure link created</b> (send it yourself; this app never emails):<br><code>${esc(d.link)}</code></div>`;
+        $("#new-result").classList.remove("hidden"); ev.target.reset(); loadList();
+      } catch (e) { alert(e.message); }
+    }
+  });
+  document.addEventListener("change", async (ev) => {
+    const el = ev.target;
+    try {
+      if (el.dataset.status) { await patchTask(+el.dataset.status, { status: el.value }); renderDetail(); }
+      if (el.dataset.owner) await patchTask(+el.dataset.owner, { named_owner: el.value });
+      if (el.dataset.enr) {
+        const e = await api("PATCH", `/cred/api/admin/enrollments/${el.dataset.enr}`, { [el.dataset.k]: el.value });
+        const i = current.enrollments.findIndex((x) => x.id === e.id); current.enrollments[i] = e;
+        if (el.dataset.k === "status") { current.summary.enrollments_approved = current.enrollments.filter((x) => x.status === "Approved").length; renderDetail(); }
+      }
+    } catch (e) { alert(e.message); }
+  });
+  document.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button"); if (!t) return;
+    const id = current?.summary.id;
+    try {
+      if (t.dataset.open) { tab = "tasks"; await openDetail(+t.dataset.open); return $("#detail").scrollIntoView({ behavior: "smooth" }); }
+      if (t.dataset.tab) { tab = t.dataset.tab; return renderDetail(); }
+      if (t.dataset.reveal) {
+        const r = await api("POST", `/cred/api/admin/submissions/${id}/reveal`, { path: t.dataset.reveal });
+        const span = document.querySelector(`[data-revealed="${CSS.escape(t.dataset.reveal)}"]`); if (span) span.textContent = r.value;
+        t.remove(); setTimeout(() => { if (span && current) span.textContent = current.masks[r.path] || ""; }, 60000); return;
+      }
+      if (t.dataset.delnote) { if (!confirm("Delete this note?")) return; await api("DELETE", `/cred/api/admin/notes/${t.dataset.delnote}`); return openDetail(id); }
+      if (t.id === "refresh") return loadList();
+      if (t.id === "logout") { await api("POST", "/cred/api/admin/logout"); return showLogin(); }
+      switch (t.dataset.act) {
+        case "verify": await api("POST", `/cred/api/admin/submissions/${id}/verify`); break;
+        case "reopen": if (!confirm("Reopen this form so the customer can edit it with the same link? Changes are recorded.")) return; await api("POST", `/cred/api/admin/submissions/${id}/reopen`); break;
+        case "regen": await api("POST", `/cred/api/admin/submissions/${id}/regenerate-tasks`); break;
+        case "npi": t.disabled = true; t.textContent = "Checking NPPES…"; await api("POST", `/cred/api/admin/submissions/${id}/npi-check`); tab = "checks"; break;
+        case "delete": if (prompt("Type DELETE to permanently delete this test form and its files.") !== "DELETE") return; await api("DELETE", `/cred/api/admin/submissions/${id}?confirm=DELETE`); current = null; $("#detail").classList.add("hidden"); return loadList();
+        case "scope": await api("PUT", `/cred/api/admin/submissions/${id}/scope`, { rec_group: $("#sc-rg").value, rec_providers: $("#sc-rp").value, providers_expected: $("#sc-pe").value, payer_target_count: $("#sc-pt").value, excluded_programs: $("#sc-ex").value, account_manager: $("#sc-am").value, narrative: $("#sc-nar").value, rcm_also_sold: $("#sc-rcm").checked }); break;
+        case "note": await api("POST", `/cred/api/admin/submissions/${id}/notes`, { date: $("#n-date").value, initials: $("#n-ini").value, note: $("#n-txt").value }); break;
+        case "link": { const v = $("#lk-sel").value, deal = $("#lk-deal").value.trim(); await api("POST", `/cred/api/admin/submissions/${id}/link`, { customer_id: v ? +v : null, deal_id: deal ? +deal : null }); break; }
+        case "unlink": await api("POST", `/cred/api/admin/submissions/${id}/link`, { customer_id: null }); break;
+        default: return;
+      }
+      await openDetail(id); loadList();
+    } catch (e) { alert(e.message); }
+  });
+  api("GET", "/cred/api/admin/me").then(showDash).catch(showLogin);
+})();

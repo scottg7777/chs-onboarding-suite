@@ -1,0 +1,40 @@
+# Render Blueprint: chs-onboarding-suite = RCM Onboarding (/rcm) + Cred Implementation (/cred) in ONE Starter web
+# service with ONE 1 GB persistent disk holding both SQLite files. Replaces chs-rcm-onboarding + chs-cred-implementation.
+# Tradeoffs: a disk requires a paid instance, is single-instance only, and disables zero-downtime deploys
+# (brief unavailability on each deploy). Disk size can be increased later but not decreased.
+services:
+  - type: web
+    name: chs-onboarding-suite
+    runtime: python
+    plan: starter
+    region: oregon
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn suite.main:app --host 0.0.0.0 --port $PORT --no-access-log --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /healthz
+    disk:
+      name: chs-onboarding-suite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: RCM_DB_PATH
+        value: /var/data/rcm_onboarding.db
+      - key: CRED_DB_PATH
+        value: /var/data/cred_implementation.db
+      - key: FORCE_HTTPS
+        value: "1"
+      - key: RCM_SESSION_SECRET      # signs RCM admin sessions; do not rotate casually (signs everyone out)
+        generateValue: true
+      - key: CRED_SESSION_SECRET     # signs Cred admin sessions
+        generateValue: true
+      - key: RCM_TIN_ENC_KEY         # Fernet key derived from this secret; encrypts RCM TINs + uploads. NEVER rotate.
+        generateValue: true
+      - key: CRED_ENC_KEY            # Fernet key derived from this secret; encrypts SSN/DOB/TIN/bank numbers + uploads. NEVER rotate.
+        generateValue: true
+      - key: ADMIN_PASSWORD          # same admin password as the other CHS apps; set from the box's .secrets/admin.env
+        sync: false
+      - key: RCM_SYNC_TOKEN          # bearer token for rcm_sync.py / provision_from_closed_won.py (rcm-onboarding/.secrets/admin.env)
+        sync: false
+      - key: CRED_SYNC_TOKEN         # bearer token for cred_sync.py / provision_cred_from_closed_won.py (cred-implementation/.secrets/admin.env)
+        sync: false

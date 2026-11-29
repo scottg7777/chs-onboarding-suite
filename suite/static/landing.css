@@ -1,0 +1,9 @@
+.suite{max-width:760px;margin:40px auto;padding:0 16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.suite h1{margin-bottom:4px}.muted{color:#5b6472}.small{font-size:.9em}
+.card{display:block;border:1px solid #d9dee5;border-radius:10px;padding:16px 18px;margin:16px 0;background:#fff;color:inherit;text-decoration:none}
+#login label{display:block;font-weight:600;margin-bottom:6px}#login input{width:100%;max-width:320px;padding:8px;margin-bottom:10px}
+#login button{padding:8px 14px}.msg{min-height:1.2em;color:#b42318}
+.apps{display:grid;grid-template-columns:1fr 1fr;gap:16px}.app h2{margin:0 0 6px;font-size:1.15em}.app:hover{border-color:#2f6fdf}
+.pill{display:inline-block;font-size:.8em;padding:2px 8px;border-radius:999px;background:#eef1f5;color:#5b6472}.pill.on{background:#e3f4e8;color:#1a7f37}
+.linkish{background:none;border:0;color:#2f6fdf;cursor:pointer;padding:0}
+@media (max-width:600px){.apps{grid-template-columns:1fr}}

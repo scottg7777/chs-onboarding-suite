@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>CHS Onboarding Suite</title>
+<link rel="stylesheet" href="/rcm/static/base.css"><link rel="stylesheet" href="/suite-static/landing.css"></head>
+<body><main class="suite">
+<h1>CHS Onboarding Suite</h1>
+<p class="muted">Continuant Healthcare Solutions / PPS - staff admin</p>
+<form id="login" class="card" autocomplete="off">
+  <label for="pw">Admin password</label>
+  <input id="pw" type="password" autocomplete="current-password" required>
+  <button type="submit">Sign in to both apps</button>
+  <p id="msg" class="msg" role="status"></p>
+</form>
+<section class="apps">
+  <a class="card app" href="/rcm/admin"><h2>RCM Onboarding</h2><p>RCM onboarding forms, go-live gate tasks, Closed/Won drafts</p><span id="st-rcm" class="pill">signed out</span></a>
+  <a class="card app" href="/cred/admin"><h2>Cred Implementation</h2><p>Credentialing data forms, task plan, enrollment matrix</p><span id="st-cred" class="pill">signed out</span></a>
+</section>
+<p class="muted small"><button id="logout" type="button" class="linkish">Sign out of both</button></p>
+</main><script src="/suite-static/landing.js"></script></body></html>
