@@ -10,7 +10,7 @@ One Render web service that serves both CHS onboarding apps (replaces the two se
 | `/f/<token>` | Prefix-less wizard link: 302 to whichever app issued the token |
 | `/healthz` | Render health check |
 
-(Live URL and migration notes are filled in below after deploy.)
+Live: https://chs-onboarding-suite-66n9.onrender.com (admin https://chs-onboarding-suite-66n9.onrender.com/admin). Render Blueprint `exs-dc6tugbrjlhs7385h6a0`, service `chs-onboarding-suite-66n9` (Starter, 1 GB disk, Oregon). Migrated from both legacy services 2026-11-30; row counts matched.
 
 ## Layout
 - `suite/main.py`: top-level ASGI app. HTTPS redirect, then dispatch by prefix; the prefix is stripped before the
