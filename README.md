@@ -46,3 +46,17 @@ The legacy services got (off by default) `LEGACY_REDIRECT_BASE` and bearer-prote
 Redirect mode on a legacy service: set `LEGACY_REDIRECT_BASE=https://<suite-host>/rcm` (or `/cred`); every path except
 `/healthz` and `/api/sync/migration/*` then answers 302/307 to the same path here. Remove the env var to revert.
 Box sync scripts: `sync/config.json` `"target": "suite"` or `"legacy"` in each legacy folder.
+
+## Pending CW onboarding support (2026-11-30)
+Used by `/workspace/customer-sat/pending_cw_onboarding.py` (HubSpot "Pending CW:" emails = deal signed online in Qwilr).
+- `POST /{cred,rcm}/api/sync/provision` also accepts `hubspot_deal_id` (digits) and `source` (`pending_cw` / `closed_won`).
+  Tables `cred_hubspot_deals` / `rcm_hubspot_deals` map the HubSpot deal id to the form, so the Pending CW flow and the
+  Notify Closed/Won provisioners (different local deal ids) reuse ONE form and link per HubSpot deal.
+- Cred only: `prefill` (allow-list: contact name/email/phone; business legal_name, dba, specialty, npi_status, type2_npi;
+  practice phone/fax/email/website/mailing; nothing sensitive) applied when the form is created, and `clarifications`
+  (list of `{key, question, topic, context, audience: customer|internal}`), added idempotently by `key` and never
+  overwriting an answered question. Stored in `cred_clarifications`.
+- Customers see the `customer` questions at the top of the Welcome and Review pages ("A few details to confirm") and answer
+  them in place (`PUT /cred/api/f/{token}/clarifications`, autosaves). Admin: "Info still needed" tab lists all questions,
+  answers and status. Box pull: `GET /cred/api/sync/clarifications?deal_id=` (bearer SYNC_TOKEN).
+- Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_pending_cw.py` (synthetic, deletes what it creates).

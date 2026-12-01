@@ -127,6 +127,33 @@
   }
   const tmplLinks = () => (L.templates || []).filter((t) => t.file.startsWith("bank")).map((t) => `<a href="/cred/static/templates/${esc(t.file)}" download>${esc(t.label)}</a>`).join(" · ");
 
+  // ----------------------------------------------------------------- "please confirm" questions (Pending CW onboarding)
+  const CLAR = {};             // typed answers not yet saved {id: text}
+  let clarTimer = null;
+  function clarPanel() {
+    const qs = S.clarifications || [];
+    if (!qs.length) return "";
+    const left = qs.filter((q) => q.status !== "answered").length;
+    return `<div class="callout clar" id="clar"><b>A few details to confirm</b>${left ? ` <span class="pill bad">${left} open</span>` : ' <span class="pill ok">All answered</span>'}
+      <p class="hint">We matched what you shared with us during the sale to public records (like the NPI Registry). A quick answer to each question below helps us get your enrollments right the first time. Your answers save automatically.</p>
+      ${qs.map((q) => `<div class="field"><label for="clar-${q.id}">${esc(q.question)}</label>${q.context ? `<div class="hint">${esc(q.context)}</div>` : ""}
+        <textarea id="clar-${q.id}" data-clar="${q.id}" maxlength="1000" placeholder="Your answer">${esc(CLAR[q.id] ?? q.answer ?? "")}</textarea></div>`).join("")}
+      <div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="saveclar">Save my answers</button></div></div>`;
+  }
+  async function saveClar(showToast) {
+    clearTimeout(clarTimer);
+    const ids = Object.keys(CLAR);
+    if (!ids.length) { if (showToast) toast("Saved"); return; }
+    const body = { answers: {} };
+    ids.forEach((k) => { body.answers[k] = CLAR[k]; });
+    try {
+      const d = await api("PUT", "/clarifications", body);
+      ids.forEach((k) => { if (CLAR[k] === body.answers[k]) delete CLAR[k]; });
+      S.clarifications = d.clarifications;
+      if (showToast) { toast("Thanks! Your answers are saved."); render(true); }
+    } catch (e) { toast(e.message); }
+  }
+
   // ----------------------------------------------------------------- steps
   const editBanner = () => S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your PPS team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
   const views = {
@@ -134,6 +161,7 @@
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
       return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Credentialing implementation</p><h1>Welcome${who}!</h1>
         <p class="lead">This form collects everything Physician Practice Specialists (PPS) needs to enroll your group and providers with Medicare, Medicaid and commercial insurance plans.</p>
+        ${clarPanel()}
         <p>Please complete every question; enter <b>N/A</b> when something doesn't apply. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to PPS until you click <b>Submit</b>, and you can still edit after submitting.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
         <div class="callout privacy"><b>Have these handy:</b> IRS EIN letter (CP575 or 147C), signed W-9, lease for each location, liability insurance certificates, a bank letter or voided check, and for each provider: license, DEA, malpractice certificate, CV, NPI and CAQH ID.</div>
@@ -350,6 +378,7 @@
         ${byStep[s] ? `<div class="err-list"><ul>${byStep[s].slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}${byStep[s].length > 8 ? `<li>…and ${byStep[s].length - 8} more</li>` : ""}</ul></div>` : ""}</div>`;
       return `${editBanner()}<p class="eyebrow">Almost done</p><h1>Review & ${S.status === "editing" ? "resubmit" : "submit"}</h1>
         ${n ? `<div class="err-list"><b>${n} answer${n > 1 ? "s" : ""} still need attention.</b> Use Edit to jump to each section.</div>` : `<div class="callout ok">Everything is complete. 🎉</div>`}
+        ${clarPanel()}
         ${[1, 2, 3, 4, 5, 6, 7].map(block).join("")}
         <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${n ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
         <p class="mt"><span class="hipaa">🛡️ Sensitive numbers are encrypted · private uploads</span></p>`;
@@ -449,6 +478,7 @@
     if (el.dataset.path) { set(el.dataset.path, el.value); queueSave(); }
     else if (el.dataset.sens) { if (el.value.trim()) SENS[el.dataset.sens] = el.value; else delete SENS[el.dataset.sens]; queueSave(); }
     else if (el.id === "psearch") searchPayers(el.value);
+    else if (el.dataset.clar) { CLAR[el.dataset.clar] = el.value; clearTimeout(clarTimer); clarTimer = setTimeout(() => saveClar(false), 900); }
   });
   let searchTimer = null;
   function searchPayers(q) {
@@ -507,6 +537,7 @@
       return;
     }
     switch (t.id) {
+      case "saveclar": return saveClar(true);
       case "next": return go(step + 1);
       case "back": return go(step - 1);
       case "addprov": { const rows = get("providers.list") || []; if (rows.length < (L.max_providers || 15)) rows.push({ uid: uid(), licenses: [{}] }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }
@@ -532,7 +563,7 @@
       }
     }
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { saveNow(); saveClar(false); } });
 
   (async () => {
     try {

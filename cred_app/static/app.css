@@ -86,3 +86,4 @@ label.inline{display:inline-flex;gap:8px;align-items:center;font-weight:500}
 .chg-old{color:#912018;text-decoration:line-through}.chg-new{color:#1a7f4b}
 .scope-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 @media (max-width:640px){.row-2,.row-lic,.scope-grid{grid-template-columns:1fr}.hrow{grid-template-columns:1fr 1fr}.hrow span{grid-column:1/-1}}
+.callout.clar{background:#fffdf5;border-color:#f0e2b8;color:#4a3b10}.callout.clar .field{margin:12px 0 0}.callout.clar textarea{min-height:64px;font-size:15px}

@@ -206,6 +206,22 @@ CREATE TABLE IF NOT EXISTS cred_customer_directory ( -- customer list pushed fro
   practice_name TEXT NOT NULL, services TEXT, status TEXT, deal_id INTEGER, projects_json TEXT, pushed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cred_clarifications (   -- questions for the customer to confirm (HubSpot vs reference-data matching); Pending CW onboarding
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL DEFAULT 0, qkey TEXT NOT NULL, topic TEXT, question TEXT NOT NULL, context TEXT,
+  audience TEXT NOT NULL DEFAULT 'customer',   -- customer (shown in the form) | internal (admin only)
+  status TEXT NOT NULL DEFAULT 'open',          -- open | answered | resolved | dismissed
+  answer TEXT, answered_at TEXT, source TEXT, created_at TEXT NOT NULL,
+  UNIQUE (submission_id, qkey)
+);
+
+CREATE TABLE IF NOT EXISTS cred_hubspot_deals (    -- HubSpot deal id -> form, so Pending CW and Notify Closed/Won never create two forms
+  hubspot_deal_id TEXT PRIMARY KEY,
+  submission_id INTEGER NOT NULL REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  deal_id INTEGER, source TEXT, created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cred_meta (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE INDEX IF NOT EXISTS ix_ctasks_sub ON cred_tasks(submission_id);

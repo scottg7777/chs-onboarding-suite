@@ -144,6 +144,12 @@ CREATE TABLE IF NOT EXISTS rcm_customer_links (    -- link to /workspace/custome
   customer_practice_name TEXT, match_method TEXT, linked_at TEXT NOT NULL, linked_by TEXT
 );
 
+CREATE TABLE IF NOT EXISTS rcm_hubspot_deals (     -- HubSpot deal id -> form, so Pending CW and Notify Closed/Won never create two forms
+  hubspot_deal_id TEXT PRIMARY KEY,
+  submission_id INTEGER NOT NULL REFERENCES rcm_submissions(id) ON DELETE CASCADE,
+  deal_id INTEGER, source TEXT, created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rcm_provisions (        -- one draft per HubSpot deal (Closed/Won auto-provision). Idempotent on deal_id.
   deal_id INTEGER PRIMARY KEY,
   submission_id INTEGER NOT NULL REFERENCES rcm_submissions(id) ON DELETE CASCADE,

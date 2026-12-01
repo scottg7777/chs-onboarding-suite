@@ -79,6 +79,8 @@
       html += inf.count_note ? `<div class="risk-banner">${esc(inf.count_note)}</div>` : "";
       html += `<div class="review-sec"><h3>Group</h3>${inf.group.length ? list(inf.group) : '<p class="muted">Nothing outstanding.</p>'}</div>`;
       html += inf.providers.map((p) => `<div class="review-sec"><h3>Provider: ${esc(p.name)}</h3>${list(p.items)}</div>`).join("") || '<div class="review-sec"><h3>Providers</h3><p class="muted">Nothing outstanding.</p></div>';
+      const cl = d.clarifications || [];
+      html += `<div class="review-sec"><h3>Questions to confirm (Pending CW match)</h3>${cl.length ? `<div class="tablewrap"><table class="tasks"><thead><tr><th>Topic</th><th>Question</th><th>Shown to</th><th>Status</th><th>Answer</th></tr></thead><tbody>${cl.map((q) => `<tr><td>${esc(q.topic || "")}</td><td>${esc(q.question)}${q.context ? `<div class="rule">${esc(q.context)}</div>` : ""}</td><td>${esc(q.audience)}</td><td><span class="pill ${q.status === "answered" ? "ok" : "bad"}">${esc(q.status)}</span></td><td>${esc(q.answer || "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">None.</p>'}</div>`;
       html += `<div class="review-sec"><h3>CAQH note to the Account Manager</h3>${inf.caqh_note_to_am.length ? `<ul>${inf.caqh_note_to_am.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : '<p class="muted">No CAQH follow-up needed.</p>'}</div>`;
     } else if (tab === "matrix") {
       html += d.enrollments.length ? `<div class="tablewrap"><table class="tasks matrix"><thead><tr><th>Payer</th><th>Program</th><th>Enrollee</th><th>Type</th><th>Status</th><th>Submitted</th><th>Last follow-up</th><th>Effective</th><th>Payer ID</th><th>Notes</th></tr></thead><tbody>${d.enrollments.map((e) => `

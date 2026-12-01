@@ -529,7 +529,44 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
     return {"status": r["status"], "current_step": r["current_step"], "answers": a, "masks": secure_map(row["id"]),
             "uploads": uploads_public(row["id"]), "resume_link": f"{base_url(request)}/f/{r['token']}",
             "expires_at": r["expires_at"], "submitted_at": r["submitted_at"], "edit_count": r["edit_count"],
-            "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "", **ev}
+            "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "",
+            "clarifications": clarifications(row["id"], customer_only=True), **ev}
+
+
+def clarifications(sub_id: int, customer_only: bool = False) -> list[dict]:
+    """Questions to confirm (from the Pending CW onboarding match). Customer view hides internal items and dismissed ones."""
+    q = "SELECT id, seq, qkey, topic, question, context, audience, status, answer, answered_at, source, created_at FROM cred_clarifications WHERE submission_id = ?"
+    if customer_only:
+        q += " AND audience = 'customer' AND status IN ('open', 'answered')"
+    rows = db.all(q + " ORDER BY seq, id", (sub_id,))
+    if customer_only:
+        rows = [{k: r[k] for k in ("id", "topic", "question", "context", "status", "answer")} for r in rows]
+    return rows
+
+
+def upsert_clarifications(sub_id: int, items: Any) -> int:
+    """Insert new questions (keyed by qkey). Never overwrites a question the customer already answered. Returns rows added."""
+    if not isinstance(items, list):
+        return 0
+    added = 0
+    base = (db.one("SELECT COALESCE(MAX(seq), 0) AS m FROM cred_clarifications WHERE submission_id = ?", (sub_id,)) or {}).get("m") or 0
+    for i, it in enumerate(items[:40]):
+        if not isinstance(it, dict):
+            continue
+        qkey = re.sub(r"[^A-Za-z0-9:_.-]", "", str(it.get("key") or it.get("qkey") or ""))[:80]
+        question = s(it.get("question"), 600)
+        if not qkey or not question:
+            continue
+        aud = "internal" if it.get("audience") == "internal" else "customer"
+        if db.one("SELECT id FROM cred_clarifications WHERE submission_id = ? AND qkey = ?", (sub_id, qkey)):
+            continue
+        db.execute("INSERT INTO cred_clarifications (submission_id, seq, qkey, topic, question, context, audience, status, source, created_at) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?)", (sub_id, base + i + 1, qkey, s(it.get("topic"), 80), question, s(it.get("context"), 600),
+                                                     aud, "open", s(it.get("source"), 80) or "pending_cw", iso(now())))
+        added += 1
+    if added:
+        audit(sub_id, "sync", "clarifications_added", str(added))
+    return added
 
 
 # --------------------------------------------------------------------------- pages
@@ -710,6 +747,34 @@ def start_edit(request: Request, token: str):
     db.execute("UPDATE cred_submissions SET status = 'editing', edit_count = edit_count + 1, expires_at = ?, updated_at = ? WHERE id = ?",
                (iso(t + dt.timedelta(days=LINK_DAYS)), iso(t), row["id"]))
     audit(row["id"], "customer", "edit_started", f"edit {row['edit_count'] + 1}")
+    return public_state(_row(row["id"]), request)
+
+
+@app.put("/api/f/{token}/clarifications")
+async def put_clarifications(request: Request, token: str):
+    """Customer answers to the 'please confirm' questions. Works in any status except cancelled. Values are never logged."""
+    limit(request, "wizard")
+    row = sub_by_token(request, token)
+    if row["status"] == "cancelled":
+        raise HTTPException(409, "This form is closed.")
+    b = await _json(request, 60_000)
+    ans = b.get("answers") if isinstance(b.get("answers"), dict) else {}
+    n = 0
+    for k, v in list(ans.items())[:40]:
+        try:
+            cid = int(k)
+        except (TypeError, ValueError):
+            continue
+        c = db.one("SELECT id FROM cred_clarifications WHERE id = ? AND submission_id = ? AND audience = 'customer' AND status IN ('open','answered')",
+                   (cid, row["id"]))
+        if not c:
+            continue
+        text = s(v, 1000)
+        db.execute("UPDATE cred_clarifications SET answer = ?, status = ?, answered_at = ? WHERE id = ?",
+                   (text or None, "answered" if text else "open", iso(now()) if text else None, cid))
+        n += 1
+    if n:
+        audit(row["id"], "customer", "clarifications_answered", str(n))
     return public_state(_row(row["id"]), request)
 
 
@@ -1081,7 +1146,7 @@ def bundle(sub_id: int, request: Request | None = None) -> dict:
             "npi_checks": db.all("SELECT npi, used_for, result, nppes_name, enumeration_type, taxonomy, checked_at FROM cred_npi_checks WHERE submission_id = ? ORDER BY id", (sub_id,)),
             "notes": db.all("SELECT id, at, initials, note FROM cred_notes WHERE submission_id = ? ORDER BY at DESC, id DESC", (sub_id,)),
             "changes": db.all("SELECT edit_no, at, actor, path, change, old_value, new_value FROM cred_changes WHERE submission_id = ? ORDER BY id DESC LIMIT 400", (sub_id,)),
-            "info_needed": info_needed(sub_id),
+            "info_needed": info_needed(sub_id), "clarifications": clarifications(sub_id),
             "link": db.one("SELECT * FROM cred_customer_links WHERE submission_id = ?", (sub_id,)),
             "audit": db.all("SELECT at, actor, action, detail FROM cred_audit WHERE submission_id = ? ORDER BY id DESC LIMIT 80", (sub_id,))}
 
@@ -1538,7 +1603,19 @@ async def sync_provision(request: Request):
         raise HTTPException(400, "Cred Implementation links are only created when the Deal purchased Credentialing.")
     cid = b.get("customer_id") if isinstance(b.get("customer_id"), int) else None
     project_id = b.get("project_id") if isinstance(b.get("project_id"), int) else None
+    hs_id = str(b.get("hubspot_deal_id") or "").strip()
+    hs_id = hs_id if re.fullmatch(r"\d{3,20}", hs_id) else ""
+    source = s(b.get("source"), 40) or "closed_won"
     existing = db.one("SELECT * FROM cred_provisions WHERE deal_id = ?", (deal_id,))
+    if not existing and hs_id:
+        # Same HubSpot deal already provisioned by the other flow (Pending CW vs Notify Closed/Won): reuse that form.
+        hs = db.one("SELECT * FROM cred_hubspot_deals WHERE hubspot_deal_id = ?", (hs_id,))
+        if hs and _row(hs["submission_id"]):
+            prev = db.one("SELECT * FROM cred_provisions WHERE submission_id = ? ORDER BY created_at LIMIT 1", (hs["submission_id"],)) or {}
+            existing = {"submission_id": hs["submission_id"], "customer_id": cid or prev.get("customer_id"), "project_id": project_id or prev.get("project_id")}
+            db.execute("INSERT INTO cred_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?) "
+                       "ON CONFLICT (deal_id) DO NOTHING", (deal_id, hs["submission_id"], existing["customer_id"], existing["project_id"], iso(now())))
+            audit(hs["submission_id"], "sync", "provision_reused", f"deal {deal_id} (same HubSpot deal)")
     if not existing:
         link = db.one("SELECT * FROM cred_customer_links WHERE deal_id = ? ORDER BY submission_id LIMIT 1", (deal_id,))
         if link:
@@ -1548,6 +1625,10 @@ async def sync_provision(request: Request):
     if existing:
         sub = _row(existing["submission_id"])
         if sub:
+            if hs_id:
+                db.execute("INSERT INTO cred_hubspot_deals (hubspot_deal_id, submission_id, deal_id, source, created_at) VALUES (?,?,?,?,?) "
+                           "ON CONFLICT (hubspot_deal_id) DO NOTHING", (hs_id, sub["id"], deal_id, source, iso(now())))
+            upsert_clarifications(sub["id"], b.get("clarifications"))
             return _provision_payload(request, sub, deal_id, True, existing.get("customer_id"), existing.get("project_id"))
     practice = s(b.get("practice_name") or "", 200)
     if not practice:
@@ -1556,6 +1637,7 @@ async def sync_provision(request: Request):
     sub = new_submission("closed_won", practice, contact_name, contact_email, "closed_won_provision", bool(b.get("is_test")))
     answers = {"business": {"legal_name": practice}, "contact": {"name": contact_name, "email": contact_email,
                                                                   "phone": s(b.get("contact_phone"), 40)}}
+    _merge_prefill(answers, b.get("prefill"))
     save_answers_db(_row(sub["id"]), answers, None)
     pe = b.get("providers_expected")
     db.execute("UPDATE cred_submissions SET providers_expected = ?, rcm_also_sold = ? WHERE id = ?",
@@ -1567,8 +1649,47 @@ async def sync_provision(request: Request):
     _link(sub["id"], cid, deal_id, project_id, "closed_won_provision", linked_by="sync", practice=practice)
     db.execute("INSERT INTO cred_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?)",
                (deal_id, sub["id"], cid, project_id, iso(now())))
-    audit(sub["id"], "sync", "provisioned", f"deal {deal_id}")
+    if hs_id:
+        db.execute("INSERT INTO cred_hubspot_deals (hubspot_deal_id, submission_id, deal_id, source, created_at) VALUES (?,?,?,?,?) "
+                   "ON CONFLICT (hubspot_deal_id) DO NOTHING", (hs_id, sub["id"], deal_id, source, iso(now())))
+    upsert_clarifications(sub["id"], b.get("clarifications"))
+    audit(sub["id"], "sync", "provisioned", f"deal {deal_id}" + (f" ({source})" if source != "closed_won" else ""))
     return _provision_payload(request, _row(sub["id"]), deal_id, False, cid, project_id)
+
+
+# Prefill (Pending CW onboarding): only these verified, non-sensitive public fields may be set by the box.
+PREFILL_ALLOWED = {
+    "contact": {"name", "email", "phone"},
+    "business": {"legal_name", "dba_yn", "dba_name", "specialty", "npi_status", "type2_npi"},
+    "practice": {"phone", "fax", "email", "website", "mailing"},
+}
+
+
+def _merge_prefill(answers: dict, prefill: Any) -> None:
+    if not isinstance(prefill, dict):
+        return
+    for sec, keys in PREFILL_ALLOWED.items():
+        src = prefill.get(sec)
+        if not isinstance(src, dict):
+            continue
+        dst = answers.setdefault(sec, {})
+        for k in keys:
+            v = src.get(k)
+            if k == "mailing":
+                if isinstance(v, dict):
+                    dst["mailing"] = {a: s(v.get(a), 200) for a in ADDR if v.get(a)}
+            elif isinstance(v, (str, int)) and str(v).strip():
+                dst[k] = s(v, 200)
+
+
+@app.get("/api/sync/clarifications")
+def sync_clarifications(request: Request, deal_id: int):
+    """Questions and the customer's answers for a provisioned deal (bearer SYNC_TOKEN). For the box sync / PM follow-up."""
+    require_sync(request)
+    p = db.one("SELECT submission_id FROM cred_provisions WHERE deal_id = ?", (deal_id,))
+    if not p:
+        raise HTTPException(404, "not provisioned")
+    return {"deal_id": deal_id, "submission_id": p["submission_id"], "items": clarifications(p["submission_id"])}
 
 
 @app.get("/api/admin/sync-status")

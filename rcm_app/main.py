@@ -1090,7 +1090,20 @@ async def sync_provision(request: Request):
     cid = b.get("customer_id") if isinstance(b.get("customer_id"), int) else None
     project_id = b.get("project_id") if isinstance(b.get("project_id"), int) else None
 
+    hs_id = str(b.get("hubspot_deal_id") or "").strip()
+    hs_id = hs_id if re.fullmatch(r"\d{3,20}", hs_id) else ""
+    source = s(b.get("source") or "", 40) or "closed_won"
     existing = db.one("SELECT * FROM rcm_provisions WHERE deal_id = ?", (deal_id,))
+    if not existing and hs_id:
+        # Same HubSpot deal already provisioned by the other flow (Pending CW vs Notify Closed/Won): reuse that form.
+        hs = db.one("SELECT * FROM rcm_hubspot_deals WHERE hubspot_deal_id = ?", (hs_id,))
+        if hs and db.one("SELECT id FROM rcm_submissions WHERE id = ?", (hs["submission_id"],)):
+            prev = db.one("SELECT * FROM rcm_provisions WHERE submission_id = ? ORDER BY created_at LIMIT 1", (hs["submission_id"],)) or {}
+            existing = {"submission_id": hs["submission_id"], "customer_id": cid or prev.get("customer_id"), "project_id": project_id or prev.get("project_id")}
+            db.execute("INSERT INTO rcm_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?) "
+                       "ON CONFLICT (deal_id) DO NOTHING",
+                       (deal_id, hs["submission_id"], existing["customer_id"], existing["project_id"], iso(now())), returning_id=False)
+            audit(hs["submission_id"], "sync", "provision_reused", f"deal {deal_id} (same HubSpot deal)")
     if not existing:
         link = db.one("SELECT * FROM rcm_customer_links WHERE deal_id = ? ORDER BY submission_id LIMIT 1", (deal_id,))
         if link:
@@ -1101,6 +1114,9 @@ async def sync_provision(request: Request):
     if existing:
         sub = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (existing["submission_id"],))
         if sub:
+            if hs_id:
+                db.execute("INSERT INTO rcm_hubspot_deals (hubspot_deal_id, submission_id, deal_id, source, created_at) VALUES (?,?,?,?,?) "
+                           "ON CONFLICT (hubspot_deal_id) DO NOTHING", (hs_id, sub["id"], deal_id, source, iso(now())), returning_id=False)
             out = _provision_payload(request, sub, deal_id, True)
             out["customer_id"] = existing.get("customer_id")
             out["project_id"] = existing.get("project_id")
@@ -1144,7 +1160,10 @@ async def sync_provision(request: Request):
         _link(sub["id"], cid, deal_id, project_id, "closed_won_provision", linked_by="sync")
     db.execute("INSERT INTO rcm_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?)",
                (deal_id, sub["id"], cid, project_id, iso(now())), returning_id=False)
-    audit(sub["id"], "sync", "provisioned", f"deal {deal_id}")
+    if hs_id:
+        db.execute("INSERT INTO rcm_hubspot_deals (hubspot_deal_id, submission_id, deal_id, source, created_at) VALUES (?,?,?,?,?) "
+                   "ON CONFLICT (hubspot_deal_id) DO NOTHING", (hs_id, sub["id"], deal_id, source, iso(now())), returning_id=False)
+    audit(sub["id"], "sync", "provisioned", f"deal {deal_id}" + (f" ({source})" if source != "closed_won" else ""))
     row = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (sub["id"],))
     out = _provision_payload(request, row, deal_id, False)
     out["customer_id"] = cid
