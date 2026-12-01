@@ -24,8 +24,8 @@ CHOICES = {
     "billing.claims_timing": ["daily", "weekly", "other"],
 }
 LABELS = {
-    "brand_new": "Brand new Group", "established_cred_billing": "Established Group with PPS Credentialing and Billing",
-    "established_billing_only": "Established Group PPS Billing only", "Y": "Yes", "N": "No", "U": "Unknown",
+    "brand_new": "Brand new Group", "established_cred_billing": "Established Group with Metolius Health Credentialing and Billing",
+    "established_billing_only": "Established Group, Metolius Health Billing only", "Y": "Yes", "N": "No", "U": "Unknown",
     "group": "Group NPI", "individual": "Individual NPI", "both": "Both", "daily": "Daily", "weekly": "Weekly", "other": "Other",
 }
 # Sections (ids are stored in current_step, so they never change meaning): 1 About your group, 2 Providers, 3 Insurance payers,

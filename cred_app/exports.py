@@ -16,7 +16,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 from .validation import DAY_NAMES, DAYS, LABELS, UPLOAD_LABELS
 
-NAVY, TEAL, RED = "1D3557", "0F8B8D", "B42318"
+NAVY, TEAL, RED = "0B1F1A", "0A7064", "B42318"
 HFILL = PatternFill("solid", fgColor=NAVY)
 HFONT = Font(bold=True, color="FFFFFF")
 THIN = Side(style="thin", color="DFE5EC")
@@ -119,7 +119,7 @@ def _tasks_sheet(ws, b: dict):
 
 def _info_sheet(ws, b: dict):
     inf = b["info_needed"]
-    _title(ws, "Info still needed", "Auto-built from the form (PPS Onboarding Notes). Group items first, then each provider.")
+    _title(ws, "Info still needed", "Auto-built from the form (Onboarding Notes). Group items first, then each provider.")
     _header(ws, 4, ["For", "Item", "What is needed"], [30, 34, 90])
     rows = [["Group", i["path"], i["message"]] for i in inf["group"]]
     for p in inf["providers"]:
@@ -253,7 +253,7 @@ def submission_xlsx(b: dict) -> bytes:
     pv = wb.create_sheet("Providers")
     _title(pv, "Providers", "DOB and SSN masked. No CAQH/PECOS passwords are collected.")
     cols = ["#", "First", "Last", "Credentials", "NPI", "Specialty", "Taxonomy", "Email", "Phone", "DOB", "SSN", "Start date", "Licenses",
-            "DEA", "Board", "CAQH", "CAQH ID", "PPS CAQH access", "Medicare PTAN", "PECOS access", "Malpractice", "Mal. exp",
+            "DEA", "Board", "CAQH", "CAQH ID", "Metolius Health CAQH access", "Medicare PTAN", "PECOS access", "Malpractice", "Mal. exp",
             "Education", "Training", "Hospitals", "Gaps", "Existing enrollments"]
     _header(pv, 4, cols, [4, 12, 14, 10, 12, 18, 18, 22, 14, 12, 13, 12, 30, 22, 20, 14, 10, 10, 12, 10, 26, 11, 30, 30, 24, 24, 30])
     rows = []
@@ -270,7 +270,7 @@ def submission_xlsx(b: dict) -> bytes:
     _rows(pv, 5, rows, wrap=(13, 23, 24, 25, 26, 27), dates=(12, 22))
 
     py = wb.create_sheet("Payers")
-    _title(py, "Target payers", "From the payer picker (Stedi payer list, CMS MAC map, CHS-verified Medicaid MCO lists) plus typed entries.")
+    _title(py, "Target payers", "From the payer picker (Stedi payer list, CMS MAC map, Metolius Health-verified Medicaid MCO lists) plus typed entries.")
     _header(py, 4, ["Payer", "Group", "Program", "States", "Stedi payer ID", "Already in network"], [42, 24, 14, 12, 14, 16])
     _rows(py, 5, [[p["payer_name"], p["payer_group"], p["program"], p["states"], p["stedi_payer_id"], L(p["in_network"])] for p in b["payers"]])
 

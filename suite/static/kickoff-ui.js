@@ -58,7 +58,7 @@
     const p = S.payments; if (!p) return "";
     if (p.billed_elsewhere) {
       return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your payment schedule</h2>
-        <p class="lead">One agreement, one invoice: your payment options are in your <b>${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"}</b> form (same private-link email from your CHS team).</p></div>`;
+        <p class="lead">One agreement, one invoice: your payment options are in your <b>${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"}</b> form (same private-link email from your Metolius Health team).</p></div>`;
     }
     if (!p.items || !p.items.length) return "";
     const qp = p.quick_pay;
@@ -77,7 +77,7 @@
         <div class="pay-opt best"><span class="pill ok">Save ${esc(qp.percent)}%</span><h3>Pay in full now and save ${esc(qp.percent)}%</h3>
           <p class="big-amt">${esc(qp.discounted)} <s class="muted">${esc(qp.total)}</s></p>
           <p class="hint">Pay the whole one-time balance by <b>${esc(longDate(qp.deadline))}</b> (${esc(qp.business_days)} business days after signing) and save <b>${esc(qp.savings)}</b>. Monthly fees are not discounted.</p>
-          ${p.stripe_enabled ? `<button class="btn btn-primary" type="button" data-payfull="1">Pay ${esc(qp.discounted)} now</button>` : `<p class="hint">Online payment is coming soon. Tell your CHS team you'd like to pay in full by ${esc(longDate(qp.deadline))} to keep the discount.</p>`}</div>
+          ${p.stripe_enabled ? `<button class="btn btn-primary" type="button" data-payfull="1">Pay ${esc(qp.discounted)} now</button>` : `<p class="hint">Online payment is coming soon. Tell your Metolius Health team you'd like to pay in full by ${esc(longDate(qp.deadline))} to keep the discount.</p>`}</div>
         <div class="pay-opt"><span class="pill">Standard</span><h3>Pay on the regular schedule</h3>
           <p class="big-amt">${firstDue ? esc(firstDue.amount) : ""} <span class="muted">${firstDue ? "now" : ""}</span></p>
           <p class="hint">The rest follows the agreement's payment plan, shown below.</p></div></div>` : "";
@@ -87,7 +87,7 @@
       <div class="tablewrap"><table class="pay-t"><tbody>${rows}</tbody></table></div>
       ${maint && maint.status === "waiting" ? `<p class="hint">Monthly fees (${esc(maint.amount)}/month) do not start until your initial ${esc(o.project || "project")} is complete. We'll let you know before the first monthly charge.</p>` : ""}
       ${p.stripe_enabled ? `<p class="hint">🔒 Payments are processed securely by Stripe in a new tab. We never see or store your card number.</p>`
-        : `<div class="callout"><b>Online payment setup is coming soon.</b> Your CHS team will send you payment instructions. Nothing is due through this page yet.</div>`}
+        : `<div class="callout"><b>Online payment setup is coming soon.</b> Your Metolius Health team will send you payment instructions. Nothing is due through this page yet.</div>`}
       ${terms.length ? `<details class="terms"><summary>Payment terms</summary><ul>${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}
     </div>`;
   }

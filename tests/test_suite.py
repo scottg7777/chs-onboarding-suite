@@ -21,7 +21,7 @@ def test_landing_health_and_prefix_redirects():
     c = client()
     for p in ("/", "/admin"):
         r = c.get(p)
-        assert r.status_code == 200 and "CHS Onboarding Suite" in r.text and "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.status_code == 200 and "Metolius Health" in r.text and "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert c.get("/healthz").json() == {"ok": True}
     r = c.get("/rcm")
     assert r.status_code == 308 and r.headers["location"].endswith("/rcm/")

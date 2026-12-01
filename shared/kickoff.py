@@ -480,7 +480,7 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
         if not qp["available"]:
             raise HTTPException(409, "The pay-in-full discount window has closed. You can still pay on the regular schedule.")
         if not billing.stripe_enabled():
-            raise HTTPException(503, "Online payment is coming soon. Your CHS team will send payment instructions.")
+            raise HTTPException(503, "Online payment is coming soon. Your Metolius Health team will send payment instructions.")
         rows = [p for p in K.payments_rows(row["id"]) if p["id"] in qp["payment_ids"]]
         ok, cancel = pay_urls(request)
         try:
@@ -508,7 +508,7 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
         if p["kind"] == "maintenance" and p["status"] != "due":
             raise HTTPException(409, "Monthly maintenance starts when your initial project is complete.")
         if not billing.stripe_enabled():
-            raise HTTPException(503, "Online payment is coming soon. Your CHS team will send payment instructions.")
+            raise HTTPException(503, "Online payment is coming soon. Your Metolius Health team will send payment instructions.")
         ok, cancel = pay_urls(request)
         bill = K.bill(row["id"])
         try:
@@ -539,9 +539,9 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
         elif not cancelled:
             msg = "You can close this tab and return to your form."
         return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Payment</title><link rel="stylesheet" href="{H.mount}/static/base.css"><link rel="stylesheet" href="{H.mount}/static/app.css"></head>
+<meta name="robots" content="noindex,nofollow"><title>Payment · Metolius Health</title><link rel="stylesheet" href="{H.mount}/static/base.css"><link rel="stylesheet" href="{H.mount}/static/app.css"><link rel="icon" type="image/svg+xml" href="/suite-static/brand/favicon.svg"><link rel="stylesheet" href="/suite-static/brand/brand.css"></head>
 <body><main><div class="card center"><div class="emoji">{'✅' if ok else '💳'}</div><h1>{'Payment received' if ok else 'Payment'}</h1><p class="lead">{msg}</p>
-<p class="hint">Continuant Healthcare Solutions · {H.title}</p></div></main></body></html>""")
+<p class="hint">Metolius Health · {H.title}</p></div></main></body></html>""")
 
     @app.post("/api/stripe/webhook")
     async def stripe_webhook(request: Request):

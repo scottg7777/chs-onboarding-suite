@@ -12,7 +12,7 @@ from openpyxl.formatting.rule import FormulaRule
 
 from .validation import LABELS
 
-NAVY, TEAL = "1D3557", "0F8B8D"
+NAVY, TEAL = "0B1F1A", "0A7064"
 HFILL = PatternFill("solid", fgColor=NAVY)
 HFONT = Font(bold=True, color="FFFFFF")
 THIN = Side(style="thin", color="DFE5EC")
@@ -135,7 +135,7 @@ def submission_xlsx(sub: dict, a: dict, uploads: list[dict], tasks: list[dict], 
     gl = _d(g.get("go_live_date"))
     rows = [
         ("Is this a brand new or established Group?", L(g.get("group_type"))),
-        ("Is Physician Practice Specialists handling the credentialing for you as well?", L(g.get("pps_credentialing"))),
+        ("Is Metolius Health handling the credentialing for you as well?", L(g.get("pps_credentialing"))),
         ("Practice Legal Business Name", g.get("legal_name")),
         ("Requested Go-Live Date", gl.strftime("%m-%d-%Y") if gl else ""),
         ("How many locations do you have?", g.get("location_count")),

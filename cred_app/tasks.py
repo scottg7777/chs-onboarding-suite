@@ -24,7 +24,7 @@ CHECKLIST = [  # key, label  (order = project_checklist.ord)
     ("cred_form_received", "Credentialing Kickoff form received & verified"),
     ("cred_group_docs", "Group documents verified (IRS letter/TIN, W-9, DBA, license, COIs, EFT, locations)"),
     ("cred_provider_files", "Provider files complete (licenses, DEA, board, malpractice, CV)"),
-    ("cred_caqh", "CAQH profiles current, attested, PPS access granted"),
+    ("cred_caqh", "CAQH profiles current, attested, Metolius Health access granted"),
     ("cred_nppes", "NPPES Type 1 / Type 2 records verified"),
     ("cred_medicare_submitted", "Medicare (PECOS) 855B / 855I / 855R submitted"),
     ("cred_medicare_approved", "Medicare approved (PTANs, effective dates)"),
@@ -177,7 +177,7 @@ def generate(a: dict, payers: list[dict], scope: dict, received: dt.date, upload
         file_codes.append(f"CRED-20.{nn}")
         cdeps = f"CRED-20.{nn}"
         if r.get("caqh_status") in ("active", "needs_update") and r.get("caqh_access") == "N":
-            add(_t(f"CRED-22.{nn}", f"Grant PPS access to the CAQH ProView profile: {n} (login holder: {r.get('caqh_login_holder') or '?'}; "
+            add(_t(f"CRED-22.{nn}", f"Grant Metolius Health access to the CAQH ProView profile: {n} (login holder: {r.get('caqh_login_holder') or '?'}; "
                    "no passwords by email)", "CAQH", CU, "CRED-01", 2, ck="cred_caqh", ref="CR-02", rule="CAQH access not yet granted"))
             cdeps += f",CRED-22.{nn}"
         st = r.get("caqh_status")
@@ -197,7 +197,7 @@ def generate(a: dict, payers: list[dict], scope: dict, received: dt.date, upload
     if medicare:
         need_pecos = rec_group or any(r.get("pecos_access") != "Y" for r in provs)
         if need_pecos:
-            add(_t("CRED-40", "Grant PPS PECOS access (CMS I&A surrogacy) for the group and each provider; no passwords are shared",
+            add(_t("CRED-40", "Grant Metolius Health PECOS access (CMS I&A surrogacy) for the group and each provider; no passwords are shared",
                    "Medicare", CU, "CRED-01", 3, ck="cred_medicare_submitted", ref="CR-04", rule="Medicare enrollment"))
         mdeps = ["CRED-40"] if need_pecos else []
         if rec_group and sit != "adding_providers":

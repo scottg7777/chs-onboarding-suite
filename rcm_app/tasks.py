@@ -112,7 +112,7 @@ def generate(a: dict, uploads: dict[str, int], received: dt.date, npi_summary: s
     # ------------------------------------------------------------------ Credentialing / enrollment
     enroll_done = []
     if cred_ws:
-        why = "PPS handles credentialing" if pps_cred else "Brand new group (customer-owned because PPS is not credentialing)"
+        why = "Metolius Health handles credentialing" if pps_cred else "Brand new group (customer-owned because Metolius Health is not credentialing)"
         add(_t("RCM-10", "Credentialing hand-off: open/link the M4 Credentialing project; build the payer enrollment matrix from the in-network list",
                "Credentialing", M4, cred_owner, "RCM-01", 3, ref="CR-01..CR-03", rule=why,
                notes=f"{len(payers)} payer(s) listed."))
@@ -133,8 +133,8 @@ def generate(a: dict, uploads: dict[str, int], received: dt.date, npi_summary: s
                "Credentialing", M4, cred_owner, ",".join(enroll_done) or "RCM-10", 0, ref="CR-11", rule=why))
         enroll_gate = "RCM-14"
     else:
-        add(_t("RCM-15", "Collect current payer enrollment status and effective dates (credentialing not handled by PPS)",
-               "Credentialing", M5, "Customer", "RCM-01", 5, rule="Established group, PPS billing only"))
+        add(_t("RCM-15", "Collect current payer enrollment status and effective dates (credentialing not handled by Metolius Health)",
+               "Credentialing", M5, "Customer", "RCM-01", 5, rule="Established group, Metolius Health billing only"))
         enroll_gate = "RCM-15"
     if medicare:
         add(_t("RCM-16", "Verify Medicare group PTAN and individual PTANs; confirm PECOS reassignments (855R) to the group",
@@ -143,19 +143,19 @@ def generate(a: dict, uploads: dict[str, int], received: dt.date, npi_summary: s
     # ------------------------------------------------------------------ Payers & fee schedules
     add(_t("RCM-20", f"GATE 1: Payer list confirmed with client ({len(payers)} payer(s) listed on the form)", "RCM Setup", M5,
            "Billing AM", "RCM-01", 2, gate=1, ref="G-01", rule="Always", notes="; ".join(payers)[:900]))
-    add(_t("RCM-30", (f"Confirm CHS user accounts work in {pm} (credentials exchanged securely at kickoff, never on the form)"
-                      if sy.get("pm_emr_access") == "Y" else f"Customer to grant CHS user access to {pm}"),
+    add(_t("RCM-30", (f"Confirm Metolius Health user accounts work in {pm} (credentials exchanged securely at kickoff, never on the form)"
+                      if sy.get("pm_emr_access") == "Y" else f"Customer to grant Metolius Health user access to {pm}"),
            "RCM Setup", M5, "Billing AM" if sy.get("pm_emr_access") == "Y" else "Customer", "RCM-01",
            2 if sy.get("pm_emr_access") == "Y" else 5, ref="RS-05", rule=f"PM/EMR login access = {LABELS.get(sy.get('pm_emr_access'), '?')}"))
     if sy.get("payer_portal_access") == "Y":
-        add(_t("RCM-31", "Verify CHS access to each payer portal (required before go-live)", "RCM Setup", M5, "Billing AM",
+        add(_t("RCM-31", "Verify Metolius Health access to each payer portal (required before go-live)", "RCM Setup", M5, "Billing AM",
                "RCM-20", 3, ref="RS-05", rule="Payer portal access = Yes"))
     else:
-        add(_t("RCM-31", "Set up CHS access to each payer portal (required before go-live)", "RCM Setup", M5, "Customer",
+        add(_t("RCM-31", "Set up Metolius Health access to each payer portal (required before go-live)", "RCM Setup", M5, "Customer",
                "RCM-20", 10, ref="RS-05", rule="Payer portal access = No", notes="Billing AM assists with portal registrations."))
     fs = py.get("fee_schedules")
     if fs == "Y":
-        add(_t("RCM-21", "Send payer fee schedules (or portal access to them) to CHS", "RCM Setup", M5, "Customer", "RCM-20", 5,
+        add(_t("RCM-21", "Send payer fee schedules (or portal access to them) to Metolius Health", "RCM Setup", M5, "Customer", "RCM-20", 5,
                rule="Fee schedules = Yes"))
     else:
         add(_t("RCM-21", "Obtain payer fee schedules (request from payers / portals; contracted % of Medicare where applicable)",
@@ -167,29 +167,29 @@ def generate(a: dict, uploads: dict[str, int], received: dt.date, npi_summary: s
     if sy.get("uses_clearinghouse") != "Y":
         add(_t("RCM-32", "Select a clearinghouse and execute the agreement (practice currently has none)", "RCM Setup", M5,
                "RCM Manager", "RCM-01", 10, rule="Uses a clearinghouse = No"))
-        add(_t("RCM-33", f"Clearinghouse account setup and connection to {pm}; CHS user access", "RCM Setup", M5,
+        add(_t("RCM-33", f"Clearinghouse account setup and connection to {pm}; Metolius Health user access", "RCM Setup", M5,
                "Billing AM", "RCM-32,RCM-30", 5, rule="Uses a clearinghouse = No"))
         ch_ready = "RCM-33"
     elif sy.get("clearinghouse_access") == "Y":
-        add(_t("RCM-32", f"Verify CHS access to {ch}; login held by {sy.get('clearinghouse_login_holder') or '?'}; credentials exchanged securely at kickoff",
+        add(_t("RCM-32", f"Verify Metolius Health access to {ch}; login held by {sy.get('clearinghouse_login_holder') or '?'}; credentials exchanged securely at kickoff",
                "RCM Setup", M5, "Billing AM", "RCM-01", 2, rule="Clearinghouse access = Yes",
                notes="Passwords are never collected on the form."))
         ch_ready = "RCM-32"
     else:
-        add(_t("RCM-32", f"Customer to grant CHS user access to {ch} (required before go-live)", "RCM Setup", M5, "Customer",
+        add(_t("RCM-32", f"Customer to grant Metolius Health user access to {ch} (required before go-live)", "RCM Setup", M5, "Customer",
                "RCM-01", 5, rule="Clearinghouse access = No"))
         ch_ready = "RCM-32"
     add(_t("RCM-34", f"GATE 3: Payer accounts linked in {pm}", "RCM Setup", M5, "Billing AM", "RCM-20,RCM-30", 3, gate=3,
            ref="G-03", rule="Always"))
     add(_t("RCM-35", "GATE 4: Clearinghouse / 837 claim enrollment" + (" (incl. Medicare EDI enrollment with the MAC)" if medicare else ""),
            "RCM Setup", M5, "Billing AM", f"RCM-20,{ch_ready}", 15, gate=4, ref="G-04", rule="Always"))
-    add(_t("RCM-36", "GATE 5: ERA / 835 enrollment (ERAs routed to CHS; EFT stays with the customer's bank)", "RCM Setup", M5,
+    add(_t("RCM-36", "GATE 5: ERA / 835 enrollment (ERAs routed to Metolius Health; EFT stays with the customer's bank)", "RCM Setup", M5,
            "Billing AM", f"RCM-20,{ch_ready}", 20, gate=5, ref="G-05", rule="Always"))
     add(_t("RCM-37", "GATE 6: 270 eligibility enrollment", "RCM Setup", M5, "Billing AM", f"RCM-20,{ch_ready}", 10, gate=6,
            ref="G-06", rule="Always"))
 
     # ------------------------------------------------------------------ Billing setup
-    add(_t("RCM-40", "Review the current billing procedure; document the CHS vs. customer workflow (charge capture, hand-offs)",
+    add(_t("RCM-40", "Review the current billing procedure; document the Metolius Health vs. customer workflow (charge capture, hand-offs)",
            "RCM Setup", M5, "RCM Manager", "RCM-01", 3, rule="Always",
            notes=(b.get("procedure_summary") or "")[:600]))
     mode = g.get("billing_npi_mode")
@@ -233,12 +233,12 @@ def generate(a: dict, uploads: dict[str, int], received: dt.date, npi_summary: s
     # ------------------------------------------------------------------ Go-live and ramp-up
     ready_deps = ["RCM-36", "RCM-47", "RCM-48", "RCM-49", "RCM-31", "RCM-45", enroll_gate] + prov_codes + (["RCM-16"] if medicare else []) \
         + (["RCM-06"] if missing else []) + (["RCM-44"] if fc == "U" else [])
-    add(_t("RCM-50", "Go-live readiness review: gates 1-9 evidence + customer/CHS responsibilities walkthrough", "Go-live", M5,
+    add(_t("RCM-50", "Go-live readiness review: gates 1-9 evidence + customer/Metolius Health responsibilities walkthrough", "Go-live", M5,
            "Project Manager", ",".join(ready_deps), 1, ref="GL-01", rule="Always"))
     gl = g.get("go_live_date") or ""
     add(_t("RCM-51", f"Live claim submission begins (requested go-live {dt.date.fromisoformat(gl):%m-%d-%Y})" if gl else
            "Live claim submission begins", "Go-live", M5, "RCM Manager", "RCM-50", 0, ref="GL-02", rule="Always"))
-    add(_t("RCM-52", "GATE 10: First live claims paid (ERA posted by CHS)", "Go-live", M5, "Billing AM", "RCM-51", 15, gate=10,
+    add(_t("RCM-52", "GATE 10: First live claims paid (ERA posted by Metolius Health)", "Go-live", M5, "Billing AM", "RCM-51", 15, gate=10,
            ref="G-10", rule="Always"))
     add(_t("RCM-53", "M6 RCM Active declared (all 10 gate items Complete with evidence)", "Go-live", M6, "Project Manager",
            "RCM-52", 0, ref="GL-03", rule="Always"))
