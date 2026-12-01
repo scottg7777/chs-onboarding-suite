@@ -201,7 +201,7 @@
     const cards = locs.map((l) => {
       const on = sel.includes(String(l.id));
       const lab = l.label ? `<b>${esc(l.label)}</b><span class="rs-addr">${esc(l.address)}</span>` : `<b>${esc(l.address)}</b>`;
-      const srcl = l.source ? `<span class="rs-tax"><span class="rs-lab">Found in</span> ${esc(l.source)}</span>` : "";
+      const srcl = l.source && !(l.label && l.label.toLowerCase().includes(String(l.source).toLowerCase())) ? `<span class="rs-tax"><span class="rs-lab">Found in</span> ${esc(l.source)}</span>` : "";
       return `<button type="button" class="record-card" role="checkbox" aria-checked="${on}" data-location="${esc(l.id)}">
         <span class="rs-check" aria-hidden="true"></span><span class="rs-body">${lab}${srcl}</span></button>`;
     }).join("");
