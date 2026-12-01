@@ -360,9 +360,23 @@ def save_rcm(it: dict, a: dict, tin_raw: str | None = None) -> None:
     # Never replace a longer stored list with a shorter derived one (and never replace with empty).
     if len(payload.get("locations") or []) < len(current.get("locations") or []):
         payload.pop("locations", None)
+    elif payload.get("locations") and current.get("locations"):
+        merged_locs = []
+        for i, loc in enumerate(payload["locations"]):
+            prev = current["locations"][i] if i < len(current["locations"]) and isinstance(current["locations"][i], dict) else {}
+            loc = dict(loc or {})
+            for k, v in prev.items():
+                if not str(loc.get(k) or "").strip() and str(v or "").strip():
+                    loc[k] = v
+            merged_locs.append(loc)
+        payload["locations"] = merged_locs
     p_new, p_old = payload.get("providers") or {}, current.get("providers") or {}
     if len(p_new.get("list") or []) < len(p_old.get("list") or []):
         payload["providers"] = {**p_new, "list": p_old["list"]}
+    sy_new, sy_old = payload.setdefault("systems", {}), current.get("systems") or {}
+    for k, v in sy_old.items():
+        if not str(sy_new.get(k) or "").strip() and str(v or "").strip():
+            sy_new[k] = v
     g_new, g_old = payload.setdefault("group", {}), current.get("group") or {}
     for k in ("legal_name", "specialty", "type2_npi", "location_count"):
         if not str(g_new.get(k) or "").strip() and str(g_old.get(k) or "").strip():

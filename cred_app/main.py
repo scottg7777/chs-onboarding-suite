@@ -880,7 +880,7 @@ async def put_answers(request: Request, token: str):
             idx = next((i for i, x in enumerate((a.get(m.group(1)) or {}).get("list") or []) if isinstance(x, dict) and x.get("uid") == m.group(2)), None)
             key = f"{m.group(1)}.list.{idx}.{m.group(3)}" if idx is not None else p
         extra[key] = msgs.get(k or "", "Please check this value.")
-    if it:
+    if it and a:
         intake_after_save(it, a, sens, rejected)
     out = public_state(_row(row["id"]), request, extra or None)
     out["sens_rejected"] = rejected
@@ -2662,7 +2662,7 @@ async def admin_put_answers(request: Request, sub_id: int):
     step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
     out = save_answers_db(row, a, step, actor="admin", allow_large_clear=bool(body.get("allow_large_clear")),
                           reason=str(body.get("reason") or "admin_save")[:40])
-    if it:
+    if it and a:
         intake_after_save(it, load_answers(row["id"])[0], {}, [])
     audit(sub_id, "admin", "answers_saved", f"removed={out.get('removed')} leaves={out.get('leaf_count')}")
     return {"ok": True, **out, "stats": answer_stats(sub_id)}
