@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 
 from cred_app import billing, lookups
+from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from shared import kickoff as _kick
 
 from . import db, exports, tasks as taskgen
@@ -271,10 +272,51 @@ def ch(path: str, v: Any) -> str:
     return v if v in CHOICES[path] else ""
 
 
-def save_answers_db(row: dict, a: dict, tin_raw: str | None, step: int | None) -> list[str]:
-    """Writes the wizard payload into the normalized tables. Returns warnings (e.g. TIN format)."""
+HISTORY_KEEP = 50
+
+
+def _insert_answer_history(conn, sid: int, answers: dict, actor: str, reason: str, removed: int, step: int | None, tin_enc) -> int:
+    leaves = nonempty_leaves(answers)
+    secure = {"group.tin": tin_enc} if tin_enc else {}
+    hid = conn.execute(
+        "INSERT INTO rcm_answer_history (submission_id, written_at, actor, reason, step, leaf_count, removed_leaves, answers_json, secure_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (sid, iso(now()), (actor or "system")[:40], (reason or "save")[:40], step, len(leaves), removed,
+         json.dumps(answers), json.dumps(secure))).lastrowid
+    conn.execute("DELETE FROM rcm_answer_history WHERE submission_id = ? AND id NOT IN "
+                 "(SELECT id FROM rcm_answer_history WHERE submission_id = ? ORDER BY id DESC LIMIT ?)",
+                 (sid, sid, HISTORY_KEEP))
+    return hid
+
+
+def save_answers_db(row: dict, a: dict, tin_raw: str | None, step: int | None, *, actor: str = "system",
+                    allow_large_clear: bool = False, reason: str = "save") -> list[str]:
+    """Merges the payload into stored answers, then writes. An empty payload never deletes stored answers.
+    Returns warnings (e.g. TIN format)."""
     warnings: list[str] = []
     sid = row["id"]
+    patch = a if isinstance(a, dict) else {}
+    current, _ = load_answers(sid)
+    if not patch and tin_raw is None:
+        if step is None:
+            return warnings
+        with db.tx() as conn:
+            _insert_answer_history(conn, sid, current, actor, "step", 0, step, row.get("tin_enc"))
+            conn.execute("UPDATE rcm_submissions SET current_step = ?, updated_at = ? WHERE id = ?",
+                         (step, iso(now()), sid))
+        return warnings
+    merged = merge_answers(current, patch) if patch else current
+    removed = removed_leaves(current, merged)
+    if len(removed) > LARGE_CLEAR_LIMIT and not allow_large_clear:
+        with db.tx() as conn:
+            _insert_answer_history(conn, sid, current, actor, "blocked_large_clear", len(removed),
+                                   step if step is not None else row.get("current_step"), row.get("tin_enc"))
+        raise HTTPException(
+            409,
+            f"This save would clear {len(removed)} filled answers. The write was not applied, so existing data is unchanged. "
+            "An explicit field-by-field clear, or an admin/sync retry with allow_large_clear, is required.",
+        )
+    a = merged
     g, c, p, py, sy, b = (a.get(k) if isinstance(a.get(k), dict) else {} for k in
                           ("group", "contacts", "providers", "payers", "systems", "billing"))
     tin_enc, last4 = row["tin_enc"], row["tin_last4"]
@@ -326,6 +368,8 @@ def save_answers_db(row: dict, a: dict, tin_raw: str | None, step: int | None) -
     if step is not None:
         cols["current_step"] = step
     with db.tx() as conn:
+        _insert_answer_history(conn, sid, current, actor, ("large_clear" if len(removed) > LARGE_CLEAR_LIMIT else reason),
+                               len(removed), step if step is not None else row.get("current_step"), row.get("tin_enc"))
         conn.execute("UPDATE rcm_submissions SET " + ", ".join(f"{k} = ?" for k in cols) + " WHERE id = ?",
                      tuple(cols.values()) + (sid,))
         conn.execute("DELETE FROM rcm_contacts WHERE submission_id = ?", (sid,))
@@ -486,7 +530,7 @@ async def put_answers(request: Request, token: str):
     a = body.get("answers") if isinstance(body.get("answers"), dict) else {}
     step = body.get("step") if isinstance(body.get("step"), int) and 0 <= body.get("step") <= 8 else None   # 8 = Locations, tax ID & documents
     tin = body.get("tin") if isinstance(body.get("tin"), str) else None
-    warns = save_answers_db(row, a, tin, step)
+    warns = save_answers_db(row, a, tin, step, actor="customer")
     extra = {"group.tin": "Practice TIN should be 9 digits, like 12-3456789."} if "tin" in warns else None
     return public_state(row, request, extra)
 

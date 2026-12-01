@@ -264,6 +264,21 @@ CREATE TABLE IF NOT EXISTS cred_stripe_events (    -- webhook idempotency (event
 
 CREATE TABLE IF NOT EXISTS cred_meta (key TEXT PRIMARY KEY, value TEXT);
 
+
+CREATE TABLE IF NOT EXISTS cred_answer_history (   -- snapshot of answers (and still-encrypted secure blobs) before each write
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  written_at TEXT NOT NULL,
+  actor TEXT,                                      -- customer | admin | sync | system
+  reason TEXT,                                     -- save | step | restore | large_clear
+  step INTEGER,
+  leaf_count INTEGER,
+  removed_leaves INTEGER,
+  answers_json TEXT NOT NULL,                      -- non-sensitive answers only
+  secure_json TEXT                                 -- {path: ciphertext}; never decrypted in this table
+);
+CREATE INDEX IF NOT EXISTS ix_cahist_sub ON cred_answer_history(submission_id, id);
+
 CREATE INDEX IF NOT EXISTS ix_ctasks_sub ON cred_tasks(submission_id);
 CREATE INDEX IF NOT EXISTS ix_caudit_sub ON cred_audit(submission_id);
 CREATE INDEX IF NOT EXISTS ix_cenr_sub ON cred_enrollments(submission_id);

@@ -175,6 +175,19 @@ CREATE TABLE IF NOT EXISTS rcm_customer_directory ( -- customer list pushed from
 
 CREATE TABLE IF NOT EXISTS rcm_meta (key TEXT PRIMARY KEY, value TEXT);
 
+CREATE TABLE IF NOT EXISTS rcm_answer_history (    -- snapshot of answers before each write (TIN ciphertext only, never plaintext)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES rcm_submissions(id) ON DELETE CASCADE,
+  written_at TEXT NOT NULL,
+  actor TEXT,
+  reason TEXT,
+  step INTEGER,
+  leaf_count INTEGER,
+  removed_leaves INTEGER,
+  answers_json TEXT NOT NULL,
+  secure_json TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_rahist_sub ON rcm_answer_history(submission_id, id);
 CREATE INDEX IF NOT EXISTS ix_tasks_sub ON rcm_tasks(submission_id);
 CREATE INDEX IF NOT EXISTS ix_audit_sub ON rcm_audit(submission_id);
 CREATE INDEX IF NOT EXISTS ix_links_deal ON rcm_customer_links(deal_id);

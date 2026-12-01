@@ -342,13 +342,36 @@ def rcm_payload(it: dict, a: dict) -> dict:
 
 
 def save_rcm(it: dict, a: dict, tin_raw: str | None = None) -> None:
+    """Write unified identity + RCM-only answers through to the RCM record.
+
+    Empty derived collections (locations, providers) and blank legal-name / specialty
+    fields never overwrite values already stored on the RCM side — that is what let a
+    wiped credentialing PUT cascade into the RCM record.
+    """
     if not it.get("rcm_submission_id"):
         return
     R = _rcm()
     row = R.db.one("SELECT * FROM rcm_submissions WHERE id = ?", (it["rcm_submission_id"],))
     if not row or row["status"] == "cancelled":
         return
-    R.save_answers_db(row, rcm_payload(it, a), tin_raw, None)
+    payload = rcm_payload(it, a)
+    current, _ = R.load_answers(row["id"])
+    # Drop empty derived fields so the RCM merge leaves existing values in place.
+    if not payload.get("locations") and current.get("locations"):
+        payload.pop("locations", None)
+    p_new, p_old = payload.get("providers") or {}, current.get("providers") or {}
+    if not (p_new.get("list") or []) and (p_old.get("list") or []):
+        payload["providers"] = {**p_new, "list": p_old["list"]}
+    g_new, g_old = payload.setdefault("group", {}), current.get("group") or {}
+    for k in ("legal_name", "specialty", "type2_npi", "location_count"):
+        if not str(g_new.get(k) or "").strip() and str(g_old.get(k) or "").strip():
+            g_new[k] = g_old[k]
+    ct_new, ct_old = payload.get("contacts") or {}, current.get("contacts") or {}
+    for role in ("primary", "secondary"):
+        nv, ov = ct_new.get(role) or {}, ct_old.get(role) or {}
+        if not any(str(nv.get(k) or "").strip() for k in ("first", "last", "email", "phone")) and any(str(ov.get(k) or "").strip() for k in ("first", "last", "email", "phone")):
+            payload.setdefault("contacts", {})[role] = ov
+    R.save_answers_db(row, payload, tin_raw, None, actor="system", reason="write_through")
 
 
 def rcm_answers(it: dict) -> dict:

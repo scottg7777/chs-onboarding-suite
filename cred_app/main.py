@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 
 from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, tasks as taskgen
+from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
 
@@ -395,9 +396,57 @@ def _addr_cols(prefix: str, d: dict) -> dict:
     return {prefix + k: (st2(d.get(k)) if k == "state" else s(d.get(k), 200 if "street" in k else 100)) for k in ADDR}
 
 
-def save_answers_db(row: dict, a: dict, step: int | None) -> None:
-    """Writes the wizard payload into the normalized tables (sensitive values are handled by save_secure)."""
+HISTORY_KEEP = 50
+
+
+def _insert_answer_history(conn, sid: int, answers: dict, actor: str, reason: str, removed: int, step: int | None) -> int:
+    """Stores a pre-write snapshot. Secure values stay encrypted; nothing is logged."""
+    leaves = nonempty_leaves(answers)
+    secure = {r["path"]: r["value_enc"] for r in conn.execute(
+        "SELECT path, value_enc FROM cred_secure WHERE submission_id = ?", (sid,))}
+    hid = conn.execute(
+        "INSERT INTO cred_answer_history (submission_id, written_at, actor, reason, step, leaf_count, removed_leaves, answers_json, secure_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (sid, iso(now()), (actor or "system")[:40], (reason or "save")[:40], step, len(leaves), removed,
+         json.dumps(answers), json.dumps(secure))).lastrowid
+    conn.execute("DELETE FROM cred_answer_history WHERE submission_id = ? AND id NOT IN "
+                 "(SELECT id FROM cred_answer_history WHERE submission_id = ? ORDER BY id DESC LIMIT ?)",
+                 (sid, sid, HISTORY_KEEP))
+    return hid
+
+
+def save_answers_db(row: dict, a: dict, step: int | None, *, actor: str = "system",
+                    allow_large_clear: bool = False, reason: str = "save") -> dict:
+    """Merges the payload into the stored answers, then writes the result.
+
+    An empty or missing payload never deletes stored answers; only current_step is updated when given.
+    A write that would drop more than LARGE_CLEAR_LIMIT filled fields is rejected unless allow_large_clear is set.
+    A snapshot (non-sensitive answers + still-encrypted secure blobs) is stored before each answers write.
+    """
     sid = row["id"]
+    patch = a if isinstance(a, dict) else {}
+    current, _ = load_answers(sid)
+    if not patch:
+        n = len(nonempty_leaves(current))
+        if step is None:
+            return {"unchanged": True, "leaf_count": n, "removed": 0, "history_id": None}
+        with db.tx() as conn:
+            hid = _insert_answer_history(conn, sid, current, actor, "step", 0, step)
+            conn.execute("UPDATE cred_submissions SET current_step = ?, updated_at = ? WHERE id = ?",
+                         (step, iso(now()), sid))
+        return {"step_only": True, "leaf_count": n, "removed": 0, "history_id": hid}
+    merged = merge_answers(current, patch)
+    removed = removed_leaves(current, merged)
+    if len(removed) > LARGE_CLEAR_LIMIT and not allow_large_clear:
+        with db.tx() as conn:
+            _insert_answer_history(conn, sid, current, actor, "blocked_large_clear", len(removed),
+                                   step if step is not None else row.get("current_step"))
+        raise HTTPException(
+            409,
+            f"This save would clear {len(removed)} filled answers. The write was not applied, so existing data is unchanged. "
+            "An explicit field-by-field clear, or an admin/sync retry with allow_large_clear, is required.",
+        )
+    a = merged
     D = lambda d, k: d.get(k) if isinstance(d.get(k), dict) else {}
     co, si, bu, ow, sg, om, pr, cv, bk, pv, py = (D(a, k) for k in ("contact", "situation", "business", "owners", "signer",
                                                                        "office_manager", "practice", "coverage", "banking", "providers", "payers"))
@@ -445,6 +494,7 @@ def save_answers_db(row: dict, a: dict, step: int | None) -> None:
         cols["current_step"] = step
     tm = lambda v: v if re.fullmatch(r"\d{2}:\d{2}", s(v, 5)) else ""
     with db.tx() as conn:
+        hid = _insert_answer_history(conn, sid, current, actor, ("large_clear" if len(removed) > LARGE_CLEAR_LIMIT else reason), len(removed), step if step is not None else row.get("current_step"))
         conn.execute("UPDATE cred_submissions SET " + ", ".join(f"{k} = ?" for k in cols) + " WHERE id = ?", tuple(cols.values()) + (sid,))
         # owners: keep up to 6 rows even when the count is lowered, so switching back does not lose data
         conn.execute("DELETE FROM cred_owners WHERE submission_id = ?", (sid,))
@@ -509,6 +559,7 @@ def save_answers_db(row: dict, a: dict, step: int | None) -> None:
             grp = "Workers' compensation" if name.endswith("(workers' comp)") else "Other (typed)"
             conn.execute("INSERT OR IGNORE INTO cred_payers (submission_id, seq, payer_key, payer_name, payer_group, program, in_network) "
                          "VALUES (?,?,?,?,?,?,?)", (sid, seq, f"other:{j + 1}", name[:200], grp, taskgen.classify(name, grp), "unsure"))
+    return {"leaf_count": len(nonempty_leaves(a)), "removed": len(removed), "history_id": hid}
 
 
 def _split_lines(text: str) -> list[str]:
@@ -810,7 +861,7 @@ async def put_answers(request: Request, token: str):
     st = body.get("step")
     it = intake.by_host(row["id"])
     step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
-    save_answers_db(row, a, step)
+    save_answers_db(row, a, step, actor="customer")
     if "matched_records_selected" in a:
         save_matched_records_selected(row["id"], a.get("matched_records_selected"))
     if "practice_locations_selected" in a or "practice_locations_other" in a:
@@ -2499,6 +2550,180 @@ async def sync_baa_template(request: Request):
     return out
 
 
+
+def answer_stats(sub_id: int) -> dict:
+    """Leaf counts only (no values, no tokens) for the live record vs the latest migration snapshot."""
+    a, _ = load_answers(sub_id)
+    it = intake.by_host(sub_id)
+    cred_n = len(nonempty_leaves(a))
+    rcm_n = len(nonempty_leaves(intake.rcm_answers(it))) if it and it.get("rcm_submission_id") else 0
+    secure_n = (db.one("SELECT COUNT(*) AS n FROM cred_secure WHERE submission_id = ?", (sub_id,)) or {"n": 0})["n"]
+    mig = None
+    if it:
+        row = db.one("SELECT id, cred_answers_json, rcm_answers_json, report_json, migrated_at FROM intake_migrations "
+                     "WHERE intake_id = ? ORDER BY id DESC LIMIT 1", (it["id"],))
+        if row:
+            try:
+                cred_s = json.loads(row["cred_answers_json"] or "{}")
+            except ValueError:
+                cred_s = {}
+            try:
+                rcm_s = json.loads(row["rcm_answers_json"] or "{}")
+            except ValueError:
+                rcm_s = {}
+            try:
+                report = json.loads(row["report_json"] or "{}")
+            except ValueError:
+                report = {}
+            mig = {"id": row["id"], "migrated_at": row["migrated_at"],
+                   "cred_leaves": len(nonempty_leaves(cred_s)), "rcm_leaves": len(nonempty_leaves(rcm_s)),
+                   "report_old_answers": (report or {}).get("old_answers")}
+    hist_n = (db.one("SELECT COUNT(*) AS n FROM cred_answer_history WHERE submission_id = ?", (sub_id,)) or {"n": 0})["n"]
+    return {"cred_leaves": cred_n, "rcm_leaves": rcm_n, "secure_paths": secure_n, "history_rows": hist_n, "migration": mig}
+
+
+def _keep_current_identity(current: dict, merged: dict) -> dict:
+    """When restoring, do not overwrite a legal name or primary address already present on the live record."""
+    name = str(((current.get("business") or {}) if isinstance(current.get("business"), dict) else {}).get("legal_name") or "").strip()
+    if name:
+        merged.setdefault("business", {})["legal_name"] = name
+    clocs = current.get("locations") if isinstance(current.get("locations"), list) else []
+    mlocs = merged.get("locations") if isinstance(merged.get("locations"), list) else []
+    c0 = clocs[0] if clocs and isinstance(clocs[0], dict) else {}
+    if any(str(c0.get(k) or "").strip() for k in ("street1", "city", "state", "zip")):
+        if not mlocs:
+            merged["locations"] = [dict(c0)]
+        else:
+            m0 = dict(mlocs[0]) if isinstance(mlocs[0], dict) else {}
+            for k in ("street1", "street2", "city", "state", "zip"):
+                if str(c0.get(k) or "").strip():
+                    m0[k] = c0[k]
+            merged["locations"] = [m0] + list(mlocs[1:])
+    return merged
+
+
+def restore_secure_from_snapshot(sid: int, secure: dict) -> int:
+    """Re-inserts still-encrypted blobs that are missing. Does not decrypt or overwrite a newer value at the same path."""
+    if not isinstance(secure, dict) or not secure:
+        return 0
+    n = 0
+    t = iso(now())
+    with db.tx() as conn:
+        have = {r["path"] for r in conn.execute("SELECT path FROM cred_secure WHERE submission_id = ?", (sid,))}
+        for path, enc in secure.items():
+            if not isinstance(path, str) or not isinstance(enc, str) or not enc or path in have:
+                continue
+            kind = path.rsplit(".", 1)[-1]
+            if kind not in ("tin", "ssn", "dob", "home_street", "routing", "account"):
+                continue
+            conn.execute("INSERT OR IGNORE INTO cred_secure (submission_id, path, kind, value_enc, masked, updated_at) VALUES (?,?,?,?,?,?)",
+                         (sid, path, kind, enc, "••••", t))
+            n += 1
+    return n
+
+
+@app.get("/api/admin/submissions/{sub_id}/answer-stats")
+def admin_answer_stats(request: Request, sub_id: int):
+    require_admin(request)
+    _admin_intake = _row(sub_id)
+    if not _admin_intake:
+        raise HTTPException(404, "not found")
+    return answer_stats(sub_id)
+
+
+@app.get("/api/admin/submissions/{sub_id}/answer-history")
+def admin_answer_history(request: Request, sub_id: int):
+    """Ids and counts only — no answer values and no ciphertext."""
+    require_admin(request)
+    if not _row(sub_id):
+        raise HTTPException(404, "not found")
+    rows = db.all("SELECT id, written_at, actor, reason, step, leaf_count, removed_leaves FROM cred_answer_history "
+                  "WHERE submission_id = ? ORDER BY id DESC LIMIT 50", (sub_id,))
+    return {"submission_id": sub_id, "history": rows}
+
+
+@app.post("/api/admin/submissions/{sub_id}/answers")
+async def admin_put_answers(request: Request, sub_id: int):
+    """Admin merge-save. allow_large_clear is honored only here (and on restore), never on the customer PUT."""
+    require_admin(request)
+    row = _row(sub_id)
+    if not row:
+        raise HTTPException(404, "not found")
+    body = await _json(request)
+    a = body.get("answers") if isinstance(body.get("answers"), dict) else {}
+    st = body.get("step")
+    it = intake.by_host(row["id"])
+    step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
+    out = save_answers_db(row, a, step, actor="admin", allow_large_clear=bool(body.get("allow_large_clear")),
+                          reason=str(body.get("reason") or "admin_save")[:40])
+    if it:
+        intake_after_save(it, load_answers(row["id"])[0], {}, [])
+    audit(sub_id, "admin", "answers_saved", f"removed={out.get('removed')} leaves={out.get('leaf_count')}")
+    return {"ok": True, **out, "stats": answer_stats(sub_id)}
+
+
+@app.post("/api/admin/submissions/{sub_id}/answers/restore")
+async def admin_restore_answers(request: Request, sub_id: int):
+    """Restore stored answers from the pre-migration snapshot or from a history row. Counts only in the response."""
+    require_admin(request)
+    row = _row(sub_id)
+    if not row:
+        raise HTTPException(404, "not found")
+    body = await _json(request)
+    if s(body.get("confirm"), 20) != "RESTORE":
+        raise HTTPException(400, "confirm=RESTORE required")
+    source = s(body.get("source"), 20)
+    current, _ = load_answers(sub_id)
+    snapshot, secure, meta = None, {}, {}
+    it = intake.by_host(sub_id)
+    if source == "history":
+        hid = body.get("history_id")
+        if not isinstance(hid, int):
+            raise HTTPException(400, "history_id required")
+        h = db.one("SELECT * FROM cred_answer_history WHERE id = ? AND submission_id = ?", (hid, sub_id))
+        if not h:
+            raise HTTPException(404, "history row not found")
+        snapshot = json.loads(h["answers_json"] or "{}")
+        secure = json.loads(h["secure_json"] or "{}") if h["secure_json"] else {}
+        meta = {"history_id": hid, "written_at": h["written_at"]}
+        rcm_snap = {}
+    elif source == "migration":
+        if not it:
+            raise HTTPException(404, "not a unified intake")
+        m = db.one("SELECT * FROM intake_migrations WHERE intake_id = ? ORDER BY id DESC LIMIT 1", (it["id"],))
+        if not m:
+            raise HTTPException(404, "no migration snapshot")
+        snapshot = json.loads(m["cred_answers_json"] or "{}")
+        meta = {"migration_id": m["id"], "migrated_at": m["migrated_at"]}
+        # RCM snapshot is applied below after the cred write
+        rcm_snap = json.loads(m["rcm_answers_json"] or "{}") if m["rcm_answers_json"] else {}
+    else:
+        raise HTTPException(400, "source must be history or migration")
+    if not isinstance(snapshot, dict):
+        raise HTTPException(400, "snapshot is unreadable")
+    # Use the snapshot as a field-level patch (fills wiped fields; does not invent missing ones) and keep the
+    # live legal name / primary address when they are already set.
+    merged = _keep_current_identity(current, merge_answers(current, snapshot))
+    before = answer_stats(sub_id)
+    out = save_answers_db(row, merged, None, actor="admin", allow_large_clear=True, reason=f"restore_{source}")
+    restored_secure = restore_secure_from_snapshot(sub_id, secure) if secure else 0
+    rcm_restored = False
+    if source == "migration" and it and it.get("rcm_submission_id"):
+        R = intake._rcm()
+        rrow = R.db.one("SELECT * FROM rcm_submissions WHERE id = ?", (it["rcm_submission_id"],))
+        if rrow and rcm_snap:
+            # merge snapshot into current RCM (does not invent fields; fills what the snapshot has)
+            R.save_answers_db(rrow, rcm_snap, None, None, actor="admin", allow_large_clear=True, reason="restore_migration")
+            rcm_restored = True
+    if it:
+        # write-through from the restored cred + current (or restored) RCM-only answers
+        intake_after_save(it, load_answers(sub_id)[0], {}, [])
+    after = answer_stats(sub_id)
+    audit(sub_id, "admin", "answers_restored", f"source={source} cred_leaves {before['cred_leaves']}->{after['cred_leaves']} secure+{restored_secure}")
+    return {"ok": True, "source": source, "meta": meta, "before": before, "after": after,
+            "secure_restored": restored_secure, "rcm_snapshot_applied": rcm_restored, "save": {k: out.get(k) for k in ("leaf_count", "removed", "history_id")}}
+
+
 @app.get("/api/sync/intakes")
 def sync_intakes(request: Request):
     """Feed for the box: every unified intake with its phases (no answers, no tokens)."""
@@ -2512,7 +2737,8 @@ def sync_intakes(request: Request):
                      "host_submission_id": it["host_submission_id"], "rcm_submission_id": it["rcm_submission_id"],
                      "is_test": bool(it["is_test"]), "identity_verified_at": it["identity_verified_at"], "submitted_at": it["submitted_at"],
                      "phases": db.all("SELECT phase, seq, status, data_complete_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
-                                      (it["id"],)), "baa": baa_feed(it)})
+                                      (it["id"],)), "baa": baa_feed(it),
+                     "answers": answer_stats(it["host_submission_id"])})
     return {"generated_at": iso(now()), "intakes": out}
 
 # Prefill (Pending CW onboarding): only these verified, non-sensitive public fields may be set by the box.
