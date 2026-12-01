@@ -258,7 +258,7 @@ def test_practice_location_choices_persist_and_export():
         body2 = {"deal_id": deal, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "credentialing_sold": True,
                  "practice_name": "Synthetic Location Clinic LLC", "contact_name": "Test Person", "contact_email": "loc.test@example.com",
                  "clarifications": [{"key": "practice_location", "topic": "Location", "question": "Is 1 Test Way, Testville, WA 98000 your practice location?",
-                                     "locations": [{"address": "1 Test Way, Testville, WA 98000"}]}]}
+                                     "locations": [{"address": "1 Test Way, Testville, WA 98000"}, {"address": "9 Side St, Testville, WA 98001"}]}]}
         assert s.post("/api/sync/provision", json=body2).status_code == 200
         qs = [q for q in c.get(f"/api/f/{token}").json()["clarifications"] if q.get("input") == "locations"]
         assert len(qs) == 1 and qs[0]["question"] == "Is 1 Test Way, Testville, WA 98000 your practice location?"

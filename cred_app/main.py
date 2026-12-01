@@ -656,9 +656,10 @@ def upsert_clarifications(sub_id: int, items: Any) -> int:
             # Never touches the customer's answer. Unanswered questions take the latest wording/context; structured choices fill in when missing.
             if ex.get("status") == "open" and not ex.get("answer") and (ex.get("question") != question or (ex.get("context") or "") != s(it.get("context"), 600)):
                 db.execute("UPDATE cred_clarifications SET question = ?, context = ? WHERE id = ?", (question, s(it.get("context"), 600), ex["id"]))
-            if rec_json and not ex.get("records_json"):
+            unanswered = ex.get("status") == "open" and not ex.get("answer")
+            if rec_json and (not ex.get("records_json") or (unanswered and ex.get("records_json") != rec_json)):
                 db.execute("UPDATE cred_clarifications SET records_json = ? WHERE id = ?", (rec_json, ex["id"]))
-            if loc_json and not ex.get("locations_json"):
+            if loc_json and (not ex.get("locations_json") or (unanswered and ex.get("locations_json") != loc_json)):
                 db.execute("UPDATE cred_clarifications SET locations_json = ? WHERE id = ?", (loc_json, ex["id"]))
             continue
         db.execute("INSERT INTO cred_clarifications (submission_id, seq, qkey, topic, question, context, audience, status, source, created_at, records_json, locations_json) "
