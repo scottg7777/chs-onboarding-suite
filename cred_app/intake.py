@@ -357,10 +357,11 @@ def save_rcm(it: dict, a: dict, tin_raw: str | None = None) -> None:
     payload = rcm_payload(it, a)
     current, _ = R.load_answers(row["id"])
     # Drop empty derived fields so the RCM merge leaves existing values in place.
-    if not payload.get("locations") and current.get("locations"):
+    # Never replace a longer stored list with a shorter derived one (and never replace with empty).
+    if len(payload.get("locations") or []) < len(current.get("locations") or []):
         payload.pop("locations", None)
     p_new, p_old = payload.get("providers") or {}, current.get("providers") or {}
-    if not (p_new.get("list") or []) and (p_old.get("list") or []):
+    if len(p_new.get("list") or []) < len(p_old.get("list") or []):
         payload["providers"] = {**p_new, "list": p_old["list"]}
     g_new, g_old = payload.setdefault("group", {}), current.get("group") or {}
     for k in ("legal_name", "specialty", "type2_npi", "location_count"):

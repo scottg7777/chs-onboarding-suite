@@ -2578,6 +2578,12 @@ def answer_stats(sub_id: int) -> dict:
             mig = {"id": row["id"], "migrated_at": row["migrated_at"],
                    "cred_leaves": len(nonempty_leaves(cred_s)), "rcm_leaves": len(nonempty_leaves(rcm_s)),
                    "report_old_answers": (report or {}).get("old_answers")}
+            live_c, live_r = set(nonempty_leaves(a)), set(nonempty_leaves(intake.rcm_answers(it) if it else {}))
+            snap_c, snap_r = set(nonempty_leaves(cred_s)), set(nonempty_leaves(rcm_s))
+            mig["cred_missing"] = sorted(snap_c - live_c)
+            mig["cred_extra"] = sorted(live_c - snap_c)
+            mig["rcm_missing"] = sorted(snap_r - live_r)
+            mig["rcm_extra"] = sorted(live_r - snap_r)
     hist_n = (db.one("SELECT COUNT(*) AS n FROM cred_answer_history WHERE submission_id = ?", (sub_id,)) or {"n": 0})["n"]
     return {"cred_leaves": cred_n, "rcm_leaves": rcm_n, "secure_paths": secure_n, "history_rows": hist_n, "migration": mig}
 
@@ -2708,16 +2714,15 @@ async def admin_restore_answers(request: Request, sub_id: int):
     out = save_answers_db(row, merged, None, actor="admin", allow_large_clear=True, reason=f"restore_{source}")
     restored_secure = restore_secure_from_snapshot(sub_id, secure) if secure else 0
     rcm_restored = False
+    if it:
+        # write-through first (identity -> RCM), then re-apply the RCM snapshot so write-through cannot shrink it
+        intake_after_save(it, load_answers(sub_id)[0], {}, [])
     if source == "migration" and it and it.get("rcm_submission_id"):
         R = intake._rcm()
         rrow = R.db.one("SELECT * FROM rcm_submissions WHERE id = ?", (it["rcm_submission_id"],))
         if rrow and rcm_snap:
-            # merge snapshot into current RCM (does not invent fields; fills what the snapshot has)
             R.save_answers_db(rrow, rcm_snap, None, None, actor="admin", allow_large_clear=True, reason="restore_migration")
             rcm_restored = True
-    if it:
-        # write-through from the restored cred + current (or restored) RCM-only answers
-        intake_after_save(it, load_answers(sub_id)[0], {}, [])
     after = answer_stats(sub_id)
     audit(sub_id, "admin", "answers_restored", f"source={source} cred_leaves {before['cred_leaves']}->{after['cred_leaves']} secure+{restored_secure}")
     return {"ok": True, "source": source, "meta": meta, "before": before, "after": after,
