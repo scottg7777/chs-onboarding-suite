@@ -2278,7 +2278,9 @@ async def sync_intake_migrate(request: Request):
     report = {"intake_id": it["id"], "host_submission_id": it["host_submission_id"], "rcm_submission_id": it.get("rcm_submission_id"),
               "products": intake.products(it), "old_answers": {"cred": len(lc), "rcm": len(lr), "total": total},
               "new_answers": len(nl), "preserved_same_path": in_place, "preserved_value_present": len(moved),
-              "archived_only_paths": archived_only, "conflict_paths": m.get("conflicts", []), "existing": bool(prior)}
+              "archived_only_paths": archived_only, "existing": bool(prior),
+              # values that differed between the two old forms: the unified answer wins, the other copy stays in intake_migrations
+              "conflict_paths": sorted(set(m.get("conflicts", [])) | {p for p in archived_only})}
     if not prior or b.get("snapshot_again"):
         db.execute("INSERT INTO intake_migrations (intake_id, cred_submission_id, rcm_submission_id, cred_answers_json, rcm_answers_json, "
                    "conflicts_json, report_json, migrated_at) VALUES (?,?,?,?,?,?,?,?)",
