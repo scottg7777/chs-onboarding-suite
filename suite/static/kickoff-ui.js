@@ -159,5 +159,36 @@
     await ctx.save(); ctx.render(true); ctx.toast("Address updated.");
   }
 
-  window.KickoffUI = { esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, paySection, startPay, zipAutofill, verifyAddress, useAddress };
+
+  /* Page-one public-record matches: checkbox-style cards, whole card clickable. */
+  function matchedRecordsPanel(S, selected) {
+    const recs = Array.isArray(S.matched_records) ? S.matched_records : [];
+    if (!recs.length) return "";
+    const src = selected !== undefined ? selected : (S.answers && S.answers.matched_records_selected);
+    const sel = Array.isArray(src) ? src.map(String) : [];
+    const none = sel.length === 1 && sel[0] === "none";
+    const cards = recs.map((r) => {
+      const npi = String(r.npi || "");
+      const on = !none && sel.includes(npi);
+      const name = r.name ? `<span class="rs-name">${esc(r.name)}</span>` : "";
+      const addr = r.address ? `<span class="rs-addr">${esc(r.address)}</span>` : "";
+      const tax = r.taxonomy ? `<span class="rs-addr">${esc(r.taxonomy)}</span>` : "";
+      return `<button type="button" class="record-card" role="checkbox" aria-checked="${on}" data-record="${esc(npi)}">
+        <span class="rs-check" aria-hidden="true"></span>
+        <span class="rs-body"><b>Organization NPI ${esc(npi)}</b>${name}${addr}${tax}</span>
+      </button>`;
+    }).join("");
+    return `<div class="record-select" id="record-select">
+      <p class="rs-prompt">Select which record(s) are yours. <span class="hint">(Select all that apply)</span></p>
+      <div class="record-cards" role="group" aria-label="Select which record(s) are yours.">
+        ${cards}
+        <button type="button" class="record-card none" role="checkbox" aria-checked="${none}" data-record="none">
+          <span class="rs-check" aria-hidden="true"></span>
+          <span class="rs-body"><b>None of these are mine</b></span>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  window.KickoffUI = { esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
 })();

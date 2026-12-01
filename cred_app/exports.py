@@ -29,6 +29,12 @@ def L(v):
     return LABELS.get(v, v or "")
 
 
+def _matched_selected(a: dict) -> str:
+    from . import matched_records as mrec
+    sel = a.get("matched_records_selected")
+    return mrec.format_selected(sel)
+
+
 def _d(iso: str | None) -> dt.date | None:
     try:
         return dt.date.fromisoformat(iso[:10]) if iso else None
@@ -228,7 +234,9 @@ def submission_xlsx(b: dict) -> bytes:
              ("TIN / EIN", m.get("business.tin", "")), ("Entity type", L(bu["entity_type"])), ("DBA", bu["dba_name"] if bu["dba_yn"] == "Y" else L(bu["dba_yn"])),
              ("Business license", f"{L(bu['license'])} {bu['license_number']} {bu['license_state']} exp {bu['license_exp']}".strip()),
              ("Specialty", bu["specialty"]), ("Opening date", bu["opening_date"]),
-             ("Group NPI (Type 2)", bu["type2_npi"] if bu["npi_status"] == "have" else L(bu["npi_status"])), ("EHR", bu["ehr"]),
+             ("Group NPI (Type 2)", bu["type2_npi"] if bu["npi_status"] == "have" else L(bu["npi_status"])),
+             ("Matched public records selected", _matched_selected(a)),
+             ("EHR", bu["ehr"]),
              ("Billing", bu["billing_agency"]),
              ("Authorized signer", (f"Owner {int(sg['mode']) + 1}" if (sg.get("mode") or "").isdigit() else f"{sg['name']}, {sg['title']} | {sg['email']} | {sg['phone']}")),
              ("Office manager", f"{om['name']} | {om['email']} | {om['phone']}"),

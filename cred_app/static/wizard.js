@@ -167,14 +167,30 @@
   const CLAR = {};             // typed answers not yet saved {id: text}
   let clarTimer = null;
   function clarPanel() {
-    const qs = S.clarifications || [];
-    if (!qs.length) return "";
-    const left = qs.filter((q) => q.status !== "answered").length;
+    const all = S.clarifications || [];
+    const recs = S.matched_records || [];
+    const qs = all.filter((q) => q.input !== "records");
+    const sel = Array.isArray(get("matched_records_selected")) ? get("matched_records_selected") : [];
+    const recOpen = recs.length && !(sel.length);
+    if (!qs.length && !recs.length) return "";
+    const left = qs.filter((q) => q.status !== "answered").length + (recOpen ? 1 : 0);
+    const textQs = qs.map((q) => `<div class="field"><label for="clar-${q.id}">${esc(q.question)}</label>${q.context ? `<div class="hint">${esc(q.context)}</div>` : ""}
+        <textarea id="clar-${q.id}" data-clar="${q.id}" maxlength="1000" placeholder="Your answer">${esc(CLAR[q.id] ?? q.answer ?? "")}</textarea></div>`).join("");
     return `<div class="callout clar" id="clar"><b>A few details to confirm</b>${left ? ` <span class="pill bad">${left} open</span>` : ' <span class="pill ok">All answered</span>'}
-      <p class="hint">We matched what you shared with us during the sale to public records (like the NPI Registry). A quick answer to each question below helps us get your enrollments right the first time. Your answers save automatically.</p>
-      ${qs.map((q) => `<div class="field"><label for="clar-${q.id}">${esc(q.question)}</label>${q.context ? `<div class="hint">${esc(q.context)}</div>` : ""}
-        <textarea id="clar-${q.id}" data-clar="${q.id}" maxlength="1000" placeholder="Your answer">${esc(CLAR[q.id] ?? q.answer ?? "")}</textarea></div>`).join("")}
-      <div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="saveclar">Save my answers</button></div></div>`;
+      <p class="hint">We matched what you shared with us during the sales process to public records (like the NPI Registry). A quick answer to each question below helps us get your enrollments right the first time. Your answers save automatically.</p>
+      ${KUI.matchedRecordsPanel(S, get("matched_records_selected"))}
+      ${textQs}
+      ${qs.length ? `<div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="saveclar">Save my answers</button></div>` : ""}</div>`;
+  }
+  async function toggleRecord(npi) {
+    let cur = (Array.isArray(get("matched_records_selected")) ? get("matched_records_selected") : []).map(String);
+    if (npi === "none") cur = (cur.length === 1 && cur[0] === "none") ? [] : ["none"];
+    else {
+      cur = cur.filter((x) => x !== "none");
+      cur = cur.includes(npi) ? cur.filter((x) => x !== npi) : cur.concat([npi]);
+    }
+    set("matched_records_selected", cur);
+    dirty = true; await saveNow(); render(true);
   }
   async function saveClar(showToast) {
     clearTimeout(clarTimer);
@@ -673,6 +689,7 @@
       dirty = true; await saveNow(); render(true); return;
     }
     if (t.dataset.roster) { set("providers.roster", t.dataset.roster === "Y"); dirty = true; await saveNow(); render(true); return; }
+    if (t.dataset.record) { await toggleRecord(t.dataset.record); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
     if (t.dataset.pay || t.dataset.payfull) return startPay(t);
     if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }

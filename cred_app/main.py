@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import billing, db, exports, lookups, tasks as taskgen
+from . import billing, db, exports, lookups, matched_records as mrec, tasks as taskgen
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
 
@@ -362,6 +362,7 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
                                                  "states": [x for x in (p["states"] or "").split(",") if x],
                                                  "stedi_payer_id": p["stedi_payer_id"] or "", "in_network": p["in_network"] or ""} for p in pay},
                    "other": g("payers_other"), "workers_comp": g("workers_comp_text")},
+        "matched_records_selected": mrec.parse_selected(r.get("matched_records_selected")),
     }
     return a, r
 
@@ -550,18 +551,51 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
             "uploads": uploads_public(row["id"]), "resume_link": f"{base_url(request)}/f/{r['token']}",
             "expires_at": r["expires_at"], "submitted_at": r["submitted_at"], "edit_count": r["edit_count"],
             "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "",
-            "clarifications": clarifications(row["id"], customer_only=True), "recap": recap_public(row["id"]),
+            "clarifications": clarifications(row["id"], customer_only=True), "matched_records": matched_records_for(row["id"]),
+            "recap": recap_public(row["id"]),
             "payments": payments_public(row["id"]), "lookups": {"usps": lookups.usps_enabled()}, **ev}
+
+
+def matched_records_for(sub_id: int) -> list[dict]:
+    """Public-record matches (usually organization NPIs) for the page-one selector."""
+    return mrec.collect_records(db.all(
+        "SELECT qkey, topic, question, context, records_json FROM cred_clarifications "
+        "WHERE submission_id = ? AND audience = 'customer' ORDER BY seq, id", (sub_id,)))
+
+
+def save_matched_records_selected(sub_id: int, raw: Any) -> list[str]:
+    """Persist the customer's multi-select and mirror it onto the replaced clarification answer(s)."""
+    records = matched_records_for(sub_id)
+    selected = mrec.normalize_selected(raw, {r["npi"] for r in records})
+    prev = mrec.parse_selected((db.one("SELECT matched_records_selected FROM cred_submissions WHERE id = ?", (sub_id,)) or {}).get("matched_records_selected"))
+    db.execute("UPDATE cred_submissions SET matched_records_selected = ?, updated_at = ? WHERE id = ?",
+               (json.dumps(selected), iso(now()), sub_id))
+    if selected == prev:
+        return selected
+    text = mrec.format_selected(selected, records)
+    for q in db.all("SELECT id, qkey, topic, question, context, records_json, audience, status FROM cred_clarifications "
+                    "WHERE submission_id = ? AND audience = 'customer' AND status IN ('open','answered')", (sub_id,)):
+        if not (mrec.is_record_clarification(q) and mrec.records_from_clarification(q)):
+            continue
+        db.execute("UPDATE cred_clarifications SET answer = ?, status = ?, answered_at = ? WHERE id = ?",
+                   (text or None, "answered" if text else "open", iso(now()) if text else None, q["id"]))
+    return selected
 
 
 def clarifications(sub_id: int, customer_only: bool = False) -> list[dict]:
     """Questions to confirm (from the Pending CW onboarding match). Customer view hides internal items and dismissed ones."""
-    q = "SELECT id, seq, qkey, topic, question, context, audience, status, answer, answered_at, source, created_at FROM cred_clarifications WHERE submission_id = ?"
+    q = "SELECT id, seq, qkey, topic, question, context, audience, status, answer, answered_at, source, created_at, records_json FROM cred_clarifications WHERE submission_id = ?"
     if customer_only:
         q += " AND audience = 'customer' AND status IN ('open', 'answered')"
     rows = db.all(q + " ORDER BY seq, id", (sub_id,))
     if customer_only:
-        rows = [{k: r[k] for k in ("id", "topic", "question", "context", "status", "answer")} for r in rows]
+        out = []
+        for r in rows:
+            item = {k: r[k] for k in ("id", "topic", "question", "context", "status", "answer")}
+            if mrec.is_record_clarification(r) and mrec.records_from_clarification(r):
+                item["input"] = "records"
+            out.append(item)
+        return out
     return rows
 
 
@@ -579,11 +613,13 @@ def upsert_clarifications(sub_id: int, items: Any) -> int:
         if not qkey or not question:
             continue
         aud = "internal" if it.get("audience") == "internal" else "customer"
+        recs = it.get("records") if isinstance(it.get("records"), list) else it.get("options")
+        rec_json = json.dumps(mrec.normalize_record_list(recs)) if isinstance(recs, list) and recs else None
         if db.one("SELECT id FROM cred_clarifications WHERE submission_id = ? AND qkey = ?", (sub_id, qkey)):
             continue
-        db.execute("INSERT INTO cred_clarifications (submission_id, seq, qkey, topic, question, context, audience, status, source, created_at) "
-                   "VALUES (?,?,?,?,?,?,?,?,?,?)", (sub_id, base + i + 1, qkey, s(it.get("topic"), 80), question, s(it.get("context"), 600),
-                                                     aud, "open", s(it.get("source"), 80) or "pending_cw", iso(now())))
+        db.execute("INSERT INTO cred_clarifications (submission_id, seq, qkey, topic, question, context, audience, status, source, created_at, records_json) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (sub_id, base + i + 1, qkey, s(it.get("topic"), 80), question, s(it.get("context"), 600),
+                                                     aud, "open", s(it.get("source"), 80) or "pending_cw", iso(now()), rec_json))
         added += 1
     if added:
         audit(sub_id, "sync", "clarifications_added", str(added))
@@ -686,6 +722,8 @@ async def put_answers(request: Request, token: str):
     st = body.get("step")
     step = st if isinstance(st, int) and 0 <= st <= 8 else None
     save_answers_db(row, a, step)
+    if "matched_records_selected" in a:
+        save_matched_records_selected(row["id"], a.get("matched_records_selected"))
     sens = body.get("sensitive") if isinstance(body.get("sensitive"), dict) else {}
     rejected = save_secure(_row(row["id"]), sens, today_local()) if sens else []
     extra = {}
@@ -1204,7 +1242,8 @@ def bundle(sub_id: int, request: Request | None = None) -> dict:
             "npi_checks": db.all("SELECT npi, used_for, result, nppes_name, enumeration_type, taxonomy, checked_at FROM cred_npi_checks WHERE submission_id = ? ORDER BY id", (sub_id,)),
             "notes": db.all("SELECT id, at, initials, note FROM cred_notes WHERE submission_id = ? ORDER BY at DESC, id DESC", (sub_id,)),
             "changes": db.all("SELECT edit_no, at, actor, path, change, old_value, new_value FROM cred_changes WHERE submission_id = ? ORDER BY id DESC LIMIT 400", (sub_id,)),
-            "info_needed": info_needed(sub_id), "clarifications": clarifications(sub_id), "billing": billing_admin(sub_id),
+            "info_needed": info_needed(sub_id), "clarifications": clarifications(sub_id),
+            "matched_records": matched_records_for(sub_id), "billing": billing_admin(sub_id),
             "link": db.one("SELECT * FROM cred_customer_links WHERE submission_id = ?", (sub_id,)),
             "audit": db.all("SELECT at, actor, action, detail FROM cred_audit WHERE submission_id = ? ORDER BY id DESC LIMIT 80", (sub_id,))}
 

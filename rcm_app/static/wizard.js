@@ -139,6 +139,7 @@
       return `<div class="emoji">👋</div><p class="eyebrow">RCM Onboarding</p><h1>Welcome${who}!</h1>
         <p class="lead">This form is designed to start gathering the information needed to complete your project.</p>
         ${KUI.recapPanel(S, { note: recapNote, providerLabel: "Providers" })}
+        ${KUI.matchedRecordsPanel(S)}
         <p>You do not have to finish in one sitting. Your answers save automatically, and you can come back any time with your private link below. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
         <div class="callout privacy">${ORDER.length} short sections: ${ORDER.map((s) => STEPS[s]).join(", ")}. Have your TIN, NPIs, Medicare PTANs, W-9 and IRS EIN letter handy for the last one. Don't enter any patient information.</div>

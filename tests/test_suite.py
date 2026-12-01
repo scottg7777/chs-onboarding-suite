@@ -48,6 +48,20 @@ def test_welcome_intro_line():
         assert all(s not in body for s in old), app
 
 
+def test_sales_process_record_selector_wording():
+    """Page-one public-records hint uses 'sales process'; selector prompt lives in the shared UI (t309u)."""
+    c = client()
+    cred = c.get("/cred/static/wizard.js").text
+    rcm = c.get("/rcm/static/wizard.js").text
+    ui = c.get("/suite-static/kickoff-ui.js").text
+    css = c.get("/suite-static/kickoff.css").text
+    wanted = "We matched what you shared with us during the sales process to public records"
+    old = "We matched what you shared with us during the sale to public records"
+    assert wanted in cred and old not in cred and old not in rcm and old not in ui
+    assert "Select which record(s) are yours." in ui and "(Select all that apply)" in ui
+    assert "matchedRecordsPanel" in rcm and "record-card" in css
+
+
 def test_static_paths_are_prefixed():
     c = client()
     for app in ("rcm", "cred"):

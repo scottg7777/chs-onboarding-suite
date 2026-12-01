@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS cred_submissions (
   -- Internal scope (PPS "Onboarding Notes" sheet; admin only)
   scope_rec_group INTEGER, scope_rec_providers INTEGER, providers_expected INTEGER, payer_target_count INTEGER,
   excluded_programs TEXT, scope_narrative TEXT, account_manager TEXT, rcm_also_sold INTEGER NOT NULL DEFAULT 0,
+  -- Page-one public-record matches the customer selected (JSON list of NPIs, or ["none"])
+  matched_records_selected TEXT,
   -- Generated
   opening_risk INTEGER NOT NULL DEFAULT 0, earliest_all_effective TEXT, earliest_medicare_effective TEXT
 );
@@ -213,6 +215,7 @@ CREATE TABLE IF NOT EXISTS cred_clarifications (   -- questions for the customer
   audience TEXT NOT NULL DEFAULT 'customer',   -- customer (shown in the form) | internal (admin only)
   status TEXT NOT NULL DEFAULT 'open',          -- open | answered | resolved | dismissed
   answer TEXT, answered_at TEXT, source TEXT, created_at TEXT NOT NULL,
+  records_json TEXT,                   -- optional structured matches [{npi, name, address, taxonomy}]
   UNIQUE (submission_id, qkey)
 );
 
@@ -294,6 +297,8 @@ def tx() -> Iterator[sqlite3.Connection]:
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
+    "cred_submissions": ["matched_records_selected"],
+    "cred_clarifications": ["records_json"],
     # Jotform "Provider Questionnaire - Onboarding" parity (provider home street is encrypted in cred_secure)
     "cred_providers": ["gender", "birth_city", "birth_state", "birth_country", "home_city", "home_state", "home_zip",
                        "practice_locations", "practice_locations_detail", "cds_yn", "cds_number", "cds_state", "cds_exp",

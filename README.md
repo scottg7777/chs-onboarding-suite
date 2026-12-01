@@ -59,8 +59,13 @@ Used by `/workspace/customer-sat/pending_cw_onboarding.py` (HubSpot "Pending CW:
   (list of `{key, question, topic, context, audience: customer|internal}`), added idempotently by `key` and never
   overwriting an answered question. Stored in `cred_clarifications`.
 - Customers see the `customer` questions at the top of the Welcome and Review pages ("A few details to confirm") and answer
-  them in place (`PUT /cred/api/f/{token}/clarifications`, autosaves). Admin: "Info still needed" tab lists all questions,
-  answers and status. Box pull: `GET /cred/api/sync/clarifications?deal_id=` (bearer SYNC_TOKEN).
+  them in place (`PUT /cred/api/f/{token}/clarifications`, autosaves). When a question is asking the customer to identify
+  their organization NPI(s) (`group_npi_pick`, `group_npi_confirm`, or equivalent wording), the form shows clickable
+  multi-select cards ("Select which record(s) are yours.") instead of a textarea. Selected NPIs are stored as
+  `matched_records_selected` (a JSON list on the submission; `"none"` means none of the matches are theirs), also shown
+  on the admin Answers tab and the Group export sheet, and mirrored onto the clarification answer. Provision may include
+  a structured `records: [{npi, name, address}]` list; otherwise the NPIs are parsed from the question text.
+  Admin: "Info still needed" tab lists all questions, answers and status. Box pull: `GET /cred/api/sync/clarifications?deal_id=` (bearer SYNC_TOKEN).
 - Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_pending_cw.py` (synthetic, deletes what it creates).
 
 ## Credentialing Kickoff updates (2026-11-30)

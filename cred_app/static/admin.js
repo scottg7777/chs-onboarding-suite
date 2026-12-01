@@ -41,6 +41,16 @@
 
   const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v && v.__html ? v.__html : esc(v || "—")}</dd>`).join("")}</dl>`;
   const secureCell = (path) => { const m = current.masks[path]; return { __html: m ? `<span data-revealed="${esc(path)}">${esc(m)}</span><button class="btn-link reveal" type="button" data-reveal="${esc(path)}">Reveal (logged)</button>` : "—" }; };
+  function fmtMatched(sel, recs) {
+    const list = Array.isArray(sel) ? sel.map(String) : [];
+    if (!list.length) return "—";
+    if (list.length === 1 && list[0] === "none") return "None of these are mine";
+    const by = Object.fromEntries((recs || []).map((r) => [String(r.npi), r]));
+    return list.map((n) => {
+      const r = by[n] || {};
+      return "NPI " + n + (r.name ? " (" + r.name + (r.address ? ", " + r.address : "") + ")" : r.address ? " (" + r.address + ")" : "");
+    }).join("; ");
+  }
 
   function renderDetail() {
     const d = current, s = d.summary, a = d.answers, Lb = (v) => d.labels[v] || v || "—";
@@ -97,7 +107,7 @@
     } else if (tab === "answers") {
       const b = a.business, si = a.situation, pr = a.practice, cv = a.coverage, bk = a.banking;
       const n = +a.owners.count || 0;
-      html += `<div class="review-sec"><h3>About & business</h3>${kv([["Contact", `${a.contact.name} · ${a.contact.email} · ${a.contact.phone}`], ["Situation", Lb(si.kind) + (si.other ? " · " + si.other : "")], ["Medicare / Medicaid / CA", `${Lb(si.medicare)} / ${Lb(si.medicaid)} / ${Lb(si.california)}`], ["Legal name", b.legal_name], ["TIN / EIN", secureCell("business.tin")], ["Entity", Lb(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : Lb(b.dba_yn)], ["Business license", `${Lb(b.license)} ${b.license_number} ${b.license_state} ${md(b.license_exp)}`], ["Specialty", b.specialty], ["Opening date", md(b.opening_date)], ["Group NPI", b.npi_status === "have" ? b.type2_npi : Lb(b.npi_status)], ["EHR", b.ehr], ["Billing", b.billing_agency]])}</div>
+      html += `<div class="review-sec"><h3>About & business</h3>${kv([["Contact", `${a.contact.name} · ${a.contact.email} · ${a.contact.phone}`], ["Situation", Lb(si.kind) + (si.other ? " · " + si.other : "")], ["Medicare / Medicaid / CA", `${Lb(si.medicare)} / ${Lb(si.medicaid)} / ${Lb(si.california)}`], ["Legal name", b.legal_name], ["TIN / EIN", secureCell("business.tin")], ["Entity", Lb(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : Lb(b.dba_yn)], ["Business license", `${Lb(b.license)} ${b.license_number} ${b.license_state} ${md(b.license_exp)}`], ["Specialty", b.specialty], ["Opening date", md(b.opening_date)], ["Group NPI", b.npi_status === "have" ? b.type2_npi : Lb(b.npi_status)], ["Matched public records", fmtMatched(a.matched_records_selected, d.matched_records)], ["EHR", b.ehr], ["Billing", b.billing_agency]])}</div>
         <div class="review-sec"><h3>Owners & officials</h3>${a.owners.list.slice(0, n).map((o, i) => kv([[`Owner ${i + 1}`, `${o.name} · ${o.title} · ${o.pct}%`], ["DOB", secureCell(`owners.${o.uid}.dob`)], ["SSN", secureCell(`owners.${o.uid}.ssn`)], ["Born", `${o.birth_city}, ${o.birth_state} ${o.birth_country}`], ["Home street", secureCell(`owners.${o.uid}.home_street`)], ["Home city", `${o.home_city}, ${o.home_state} ${o.home_zip}`]])).join("")}
           ${kv([["Authorized signer", /^\d+$/.test(a.signer.mode || "") ? `Owner ${+a.signer.mode + 1}` : `${a.signer.name} · ${a.signer.title} · ${a.signer.email} · ${a.signer.phone}`], ["Office manager", `${a.office_manager.name} · ${a.office_manager.email} · ${a.office_manager.phone}`]])}</div>
         <div class="review-sec"><h3>Practice & locations</h3>${kv([["Phone / fax / email", `${pr.phone} / ${pr.fax} / ${pr.email}`], ["Website", pr.website], ["Patient limits", pr.patient_limits], ["Mailing", pr.mailing_same === "Y" ? "Same as primary" : `${pr.mailing.street1}, ${pr.mailing.city}, ${pr.mailing.state} ${pr.mailing.zip}`], ["Remittance", pr.remit_mode === "other" ? `${pr.remit.street1}, ${pr.remit.city}, ${pr.remit.state} ${pr.remit.zip}` : Lb(pr.remit_mode)], ...a.locations.map((l, i) => [`Location ${i + 1}`, `${l.name ? l.name + " · " : ""}${l.street1} ${l.street2}, ${l.city}, ${l.state} ${l.zip} (${l.county}) · lease ${l.landlord || "?"} ${md(l.lease_start)}–${md(l.lease_end)}`])])}</div>
