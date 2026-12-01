@@ -1,7 +1,7 @@
 """Server-side validation for the Credentialing Kickoff form. Single source of truth for required fields:
 the wizard asks the server for errors after every save, so rules are not duplicated in JavaScript.
 
-Sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account numbers) never appear in the
+Sensitive values (TIN, SSNs, DOBs, owner and provider home street, bank routing/account numbers) never appear in the
 answers dict; validate() only sees whether each one is on file (``secure`` = set of stored secure paths).
 """
 from __future__ import annotations
@@ -31,6 +31,9 @@ CHOICES = {
     "provider.credentials": [], "provider.dea_yn": ["Y", "N", "NA"], "provider.board": ["Y", "eligible", "N"],
     "provider.caqh_status": ["active", "needs_update", "none"], "provider.caqh_access": ["Y", "N"],
     "provider.pecos_access": ["Y", "N", "NA"],
+    "provider.gender": ["female", "male", "undisclosed"], "provider.locations": ["loc_primary", "loc_all", "loc_some"],
+    "provider.cds_yn": ["Y", "N", "NA"], "provider.covering_yn": ["Y", "N", "NA"], "provider.midlevel": ["Y", "N"],
+    "provider.disclosure": ["Y", "N"],
     "payer.in_network": ["yes", "no", "unsure"],
 }
 LABELS = {
@@ -47,6 +50,8 @@ LABELS = {
     "primary": "Same as primary practice address", "mailing": "Same as mailing address",
     "bank_letter": "Bank letter on bank letterhead", "voided_check": "Voided check",
     "checking": "Checking", "savings": "Savings", "active": "Active and attested", "needs_update": "Exists but needs updating",
+    "female": "Female", "male": "Male", "undisclosed": "Prefer not to say",
+    "loc_primary": "Primary location only", "loc_all": "All of our locations", "loc_some": "Some of our locations",
     "none": "No CAQH profile yet", "yes": "Yes", "no": "No", "unsure": "Not sure",
 }
 CREDENTIALS = ["MD", "DO", "DPM", "DDS", "DMD", "OD", "DC", "PhD", "PsyD", "NP", "APRN", "FNP", "PMHNP", "CNM", "CRNA", "PA-C",
@@ -70,8 +75,79 @@ UPLOAD_LABELS = {
     "clia_cert": "CLIA certificate", "gl_coi": "General liability COI", "wc_coi": "Workers' comp COI",
     "eft_doc": "Bank letter / voided check", "provider_cv": "Provider CV", "provider_coi": "Provider malpractice COI",
     "provider_license": "Provider license copy", "provider_dea": "Provider DEA certificate", "provider_board": "Board certificate",
+    "provider_cds": "Provider state CDS certificate", "provider_diploma": "Provider highest-degree diploma",
     "provider_roster": "Provider roster", "other": "Other document",
 }
+# Provider attestation / disclosure questions (same set as the legacy Jotform "Provider Questionnaire - Onboarding").
+# Answered Yes/No per provider; any Yes needs an explanation. Keys are stable (stored in cred_providers.disclosures_json).
+DISCLOSURES = [
+    ("license_action", "Has your license, registration or certification to practice in your profession ever been voluntarily or "
+     "involuntarily relinquished, denied, suspended, revoked, restricted, or have you ever been subject to a fine, reprimand, consent "
+     "order, probation or any conditions or limitations by any state or professional licensing, registration or certification board?"),
+    ("license_challenge", "Has there been any challenge to your licensure, registration or certification?"),
+    ("privileges_action", "Have your clinical privileges or medical staff membership at any hospital or healthcare institution, voluntarily "
+     "or involuntarily, ever been denied, suspended, revoked, restricted, denied renewal or subject to probationary or other disciplinary "
+     "conditions (for reasons other than non-completion of medical records when quality of care was not adversely affected), or have "
+     "proceedings toward any of those ends been instituted or recommended by any hospital or healthcare institution, medical staff or "
+     "committee, or governing board?"),
+    ("privileges_surrender", "Have you voluntarily or involuntarily surrendered, limited your privileges or not reapplied for privileges "
+     "while under investigation?"),
+    ("mco_termination", "Have you ever been terminated for cause or not renewed for cause from participation, or been subject to any "
+     "disciplinary action, by any managed care organizations (including HMOs, PPOs, or provider organizations such as IPAs, PHOs)?"),
+    ("training_discipline", "Were you ever placed on probation, disciplined, formally reprimanded, suspended or asked to resign during an "
+     "internship, residency, fellowship, preceptorship or other clinical education program? If you are currently in a training program, "
+     "have you been placed on probation, disciplined, formally reprimanded, suspended or asked to resign?"),
+    ("training_withdrawal", "Have you ever, while under investigation or to avoid an investigation, voluntarily withdrawn or prematurely "
+     "terminated your status as a student or employee in any internship, residency, fellowship, preceptorship, or other clinical "
+     "education program?"),
+    ("board_revoked", "Have any of your board certifications or eligibility ever been revoked?"),
+    ("board_surrender", "Have you ever chosen not to re-certify or voluntarily surrendered your board certification(s) while under investigation?"),
+    ("dea_cds_action", "Have your Federal DEA and/or State Controlled Dangerous Substances (CDS) certificate(s) or authorization(s) ever been "
+     "challenged, denied, suspended, revoked, restricted, denied renewal, or voluntarily or involuntarily relinquished?"),
+    ("medicare_medicaid_sanction", "Have you ever been disciplined, excluded from, debarred, suspended, reprimanded, sanctioned, censured, "
+     "disqualified or otherwise restricted in regard to participation in the Medicare or Medicaid program, or in regard to other federal "
+     "or state governmental health care plans or programs?"),
+    ("under_investigation", "Are you currently the subject of an investigation by any hospital, licensing authority, DEA or CDS authorizing "
+     "entities, education or training program, Medicare or Medicaid program, or any other private, federal or state health program or a "
+     "defendant in any civil action that is reasonably related to your qualifications, competence, functions, or duties as a medical "
+     "professional for alleged fraud, an act of violence, child abuse or a sexual offence or sexual misconduct?"),
+    ("npdb_report", "To your knowledge, has information pertaining to you ever been reported to the National Practitioner Data Bank or "
+     "Healthcare Integrity and Protection Data Bank?"),
+    ("regulatory_sanction", "Have you ever received sanctions from or are you currently the subject of investigation by any regulatory "
+     "agencies (e.g., CLIA, OSHA, etc.)?"),
+    ("misconduct_10yr", "Have you ever been convicted of, pled guilty to, pled nolo contendere to, sanctioned, reprimanded, restricted, "
+     "disciplined or resigned in exchange for no investigation or adverse action within the last ten years for sexual harassment or "
+     "other illegal misconduct?"),
+    ("military_action", "Are you currently being investigated or have you ever been sanctioned, reprimanded, or cautioned by a military "
+     "hospital, facility, or agency, or voluntarily terminated or resigned while under investigation or in exchange for no investigation "
+     "by a hospital or healthcare facility of any military agency?"),
+    ("liability_cancelled", "Has your professional liability coverage ever been cancelled, restricted, declined or not renewed by the "
+     "carrier based on your individual liability history?"),
+    ("liability_surcharge", "Have you ever been assessed a surcharge, or rated in a high-risk class for your specialty, by your professional "
+     "liability insurance carrier, based on your individual liability history?"),
+    ("liability_actions", "Have you had any professional liability actions (pending, settled, arbitrated, mediated or litigated) within the "
+     "past 10 years? If yes, provide information for each case."),
+    ("felony", "Have you ever been convicted of, pled guilty to, or pled nolo contendere to any felony?"),
+    ("misdemeanor_10yr", "In the past ten years have you been convicted of, pled guilty to, or pled nolo contendere to any misdemeanor "
+     "(excluding minor traffic violations) or been found liable or responsible for any civil offense that is reasonably related to your "
+     "qualifications, competence, functions, or duties as a medical professional, or for fraud, an act of violence, child abuse or a "
+     "sexual offence or sexual misconduct?"),
+    ("court_martial", "Have you ever been court-martialed for actions related to your duties as a medical professional?"),
+    ("illegal_drugs", "Are you currently engaged in the illegal use of drugs? (\"Currently\" means sufficiently recent to justify a "
+     "reasonable belief that the use of drugs may have an ongoing impact on one's ability to practice medicine. It is not limited to the "
+     "day of, or within a matter of days or weeks before the date of application; rather, it has occurred recently enough to indicate "
+     "the individual is actively engaged in such conduct. Illegal use of drugs refers to drugs whose possession or distribution is "
+     "unlawful under the Controlled Substances Act, 21 U.S.C. 812.22. It does not include the use of a drug taken under supervision by a "
+     "licensed health care professional, or other uses authorized by the Controlled Substances Act or other provision of Federal law. "
+     "The term does include, however, the unlawful use of prescription controlled substances.)"),
+    ("chemical_impairment", "Do you use any chemical substances that would in any way impair or limit your ability to practice medicine "
+     "and perform the functions of your job with reasonable skill and safety?"),
+    ("patient_risk", "Do you have any reason to believe that you would pose a risk to the safety or well being of your patients?"),
+    ("essential_functions", "Are you unable to perform the essential functions of a practitioner in your area of practice even with "
+     "reasonable accommodation?"),
+]
+DISCLOSURE_KEYS = [k for k, _ in DISCLOSURES]
+US_NAMES = ("us", "usa", "united states", "united states of america", "u.s.", "u.s.a.")
 
 
 def step_of(path: str) -> int:
@@ -282,7 +358,7 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
             e[p + ".ssn"] = "Enter the owner's SSN (stored encrypted)."
         req(p + ".birth_city", o.get("birth_city"), "Enter the city of birth.")
         req(p + ".birth_country", o.get("birth_country"), "Enter the country of birth.")
-        if (o.get("birth_country") or "").strip().lower() in ("us", "usa", "united states", "united states of america", "u.s.", "u.s.a."):
+        if (o.get("birth_country") or "").strip().lower() in US_NAMES:
             req(p + ".birth_state", o.get("birth_state"), "Enter the state of birth.")
         if f"owners.{uid}.home_street" not in secure:
             e[p + ".home_street"] = "Enter the owner's home street address (stored encrypted)."
@@ -420,13 +496,54 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
             if r.get("caqh_access") == "N":
                 req(p + ".caqh_login_holder", r.get("caqh_login_holder"), "Who holds the CAQH login?")
         choice(p + ".pecos_access", r.get("pecos_access"), "provider.pecos_access")
+        # Jotform parity: personal details, locations, CDS, covering/supervising physician, document uploads, attestation
+        choice(p + ".gender", r.get("gender"), "provider.gender")
+        req(p + ".birth_city", r.get("birth_city"), "City of birth.")
+        req(p + ".birth_country", r.get("birth_country"), "Country of birth.")
+        if (r.get("birth_country") or "").strip().lower() in US_NAMES:
+            req(p + ".birth_state", r.get("birth_state"), "State of birth.")
+        if f"providers.{uid}.home_street" not in secure:
+            e[p + ".home_street"] = "Home street address (stored encrypted)."
+        req(p + ".home_city", r.get("home_city"), "City.")
+        if req(p + ".home_state", r.get("home_state"), "State.") and r.get("home_state") not in STATES:
+            e[p + ".home_state"] = "State."
+        if req(p + ".home_zip", r.get("home_zip"), "ZIP code.") and not re.fullmatch(r"\d{5}(-\d{4})?", str(r.get("home_zip"))):
+            e[p + ".home_zip"] = "ZIP should be 5 digits."
+        choice(p + ".practice_locations", r.get("practice_locations"), "provider.locations")
+        if r.get("practice_locations") == "loc_some":
+            req(p + ".practice_locations_detail", r.get("practice_locations_detail"), "Which locations will this provider see patients at?")
+        if not uploads.get(f"provider_license:{uid}"):
+            e[f"uploads.provider_license:{uid}"] = "Upload the professional license (or license verification report)."
+        if r.get("dea_yn") == "Y" and not uploads.get(f"provider_dea:{uid}"):
+            e[f"uploads.provider_dea:{uid}"] = "Upload the DEA certificate."
+        if r.get("board") == "Y" and not uploads.get(f"provider_board:{uid}"):
+            e[f"uploads.provider_board:{uid}"] = "Upload the board certification."
+        choice(p + ".cds_yn", r.get("cds_yn"), "provider.cds_yn")
+        if r.get("cds_yn") == "Y":
+            req(p + ".cds_number", r.get("cds_number"), "CDS number.")
+            if req(p + ".cds_state", r.get("cds_state"), "CDS state.") and r.get("cds_state") not in STATES:
+                e[p + ".cds_state"] = "CDS state."
+            date(p + ".cds_exp", r.get("cds_exp"), msg="CDS expiration date.")
+            if not uploads.get(f"provider_cds:{uid}"):
+                e[f"uploads.provider_cds:{uid}"] = "Upload the state CDS certificate."
+        choice(p + ".covering_yn", r.get("covering_yn"), "provider.covering_yn")
+        if r.get("covering_yn") == "Y":
+            req(p + ".covering_name", r.get("covering_name"), "Covering physician's name.")
+        choice(p + ".midlevel", r.get("midlevel"), "provider.midlevel")
+        if not uploads.get(f"provider_diploma:{uid}"):
+            e[f"uploads.provider_diploma:{uid}"] = "Upload the highest-degree diploma."
+        dis = r.get("disclosures") if isinstance(r.get("disclosures"), dict) else {}
+        for k in DISCLOSURE_KEYS:
+            choice(f"{p}.disclosures.{k}", dis.get(k), "provider.disclosure")
+        if any(dis.get(k) == "Y" for k in DISCLOSURE_KEYS):
+            req(p + ".disclosure_explain", r.get("disclosure_explain"), "Please explain each question answered Yes.")
         req(p + ".mal_carrier", r.get("mal_carrier"), "Malpractice carrier (or N/A if covered under the group).")
         if not is_na(r.get("mal_carrier") or ""):
             date(p + ".mal_exp", r.get("mal_exp"), msg="Malpractice expiration date.")
         if not uploads.get(f"provider_coi:{uid}"):
             e[f"uploads.provider_coi:{uid}"] = "Upload the malpractice certificate of insurance (COI)."
         if not uploads.get(f"provider_cv:{uid}"):
-            e[f"uploads.provider_cv:{uid}"] = "Upload a CV with 5 years of work history (month/year)."
+            e[f"uploads.provider_cv:{uid}"] = "Upload a CV with employment and education dates as MM/YY - MM/YY."
         req(p + ".education", r.get("education"), "Professional school, degree and graduation year.")
         req(p + ".gaps", r.get("gaps"), "Explain any gap over 6 months in the last 5 years (or N/A).")
     if len(rows) > MAX_PROVIDERS or pv.get("roster"):

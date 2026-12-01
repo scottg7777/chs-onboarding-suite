@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 
 from . import billing, db, exports, lookups, tasks as taskgen
-from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
+from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,7 +63,7 @@ NPPES_URL = "https://npiregistry.cms.hhs.gov/api/"
 MAX_UPLOAD = 10 * 1024 * 1024
 UPLOAD_KINDS = UPLOAD_LABELS
 REF_KINDS = {"lease": "loc", "provider_cv": "prov", "provider_coi": "prov", "provider_license": "prov", "provider_dea": "prov",
-             "provider_board": "prov"}
+             "provider_board": "prov", "provider_cds": "prov", "provider_diploma": "prov"}
 UPLOAD_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".heic", ".csv", ".xlsx", ".xls", ".doc", ".docx", ".txt"}
 SPECIALTIES = json.load(open(os.path.join(DATA, "specialties.json")))
 EHRS = json.load(open(os.path.join(DATA, "ehr_systems.json")))
@@ -248,7 +248,7 @@ def secure_kind(path: str) -> str | None:
     if path in ("banking.routing", "banking.account"):
         return path.split(".")[1]
     m = re.fullmatch(r"(owners|providers)\.([a-z0-9]{6,16})\.(ssn|dob|home_street)", path)
-    if m and not (m.group(1) == "providers" and m.group(3) == "home_street"):
+    if m:
         return m.group(3)
     return None
 
@@ -293,11 +293,26 @@ PROV_COLS = {"credentials": "credentials", "npi": "npi", "specialty": "specialty
              "caqh_status": "caqh_status", "caqh_id": "caqh_id", "caqh_access": "caqh_access", "caqh_login_holder": "caqh_login_holder",
              "medicare_ptan": "medicare_ptan", "pecos_access": "pecos_access", "mal_carrier": "mal_carrier", "mal_policy": "mal_policy",
              "mal_limits": "mal_limits", "mal_exp": "mal_exp", "education": "education", "training": "training",
-             "hospitals": "hospitals", "gaps": "gaps", "existing_enrollments": "existing_enrollments"}
-PROV_DATES = {"start_date", "dea_exp", "board_exp", "mal_exp"}
-PROV_LONG = {"education", "training", "hospitals", "gaps", "existing_enrollments"}
+             "hospitals": "hospitals", "gaps": "gaps", "existing_enrollments": "existing_enrollments",
+             # Jotform parity (home street is encrypted in cred_secure; disclosures live in disclosures_json)
+             "gender": "gender", "birth_city": "birth_city", "birth_state": "birth_state", "birth_country": "birth_country",
+             "home_city": "home_city", "home_state": "home_state", "home_zip": "home_zip",
+             "practice_locations": "practice_locations", "practice_locations_detail": "practice_locations_detail",
+             "cds_yn": "cds_yn", "cds_number": "cds_number", "cds_state": "cds_state", "cds_exp": "cds_exp",
+             "covering_yn": "covering_yn", "covering_name": "covering_name", "midlevel": "midlevel",
+             "supervising_physician": "supervising_physician", "disclosure_explain": "disclosure_explain"}
+PROV_DATES = {"start_date", "dea_exp", "board_exp", "mal_exp", "cds_exp"}
+PROV_LONG = {"education", "training", "hospitals", "gaps", "existing_enrollments", "practice_locations_detail", "disclosure_explain"}
+PROV_STATES = {"dea_state", "cds_state", "home_state"}
 PROV_CHOICE = {"dea_yn": "provider.dea_yn", "board": "provider.board", "caqh_status": "provider.caqh_status",
-               "caqh_access": "provider.caqh_access", "pecos_access": "provider.pecos_access"}
+               "caqh_access": "provider.caqh_access", "pecos_access": "provider.pecos_access", "gender": "provider.gender",
+               "practice_locations": "provider.locations", "cds_yn": "provider.cds_yn", "covering_yn": "provider.covering_yn",
+               "midlevel": "provider.midlevel"}
+
+
+def _disclosures(raw: Any) -> dict:
+    d = raw if isinstance(raw, dict) else {}
+    return {k: d[k] for k in DISCLOSURE_KEYS if d.get(k) in ("Y", "N")}
 
 
 def load_answers(sub_id: int) -> tuple[dict, dict]:
@@ -341,7 +356,8 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
                     "account_type": g("bank_account_type")},
         "providers": {"roster": bool(r["providers_roster"]), "expected": r["providers_expected"],
                       "list": [dict({k: p[c] or "" for k, c in PROV_COLS.items()}, uid=p["uid"], first=p["first_name"] or "",
-                                    last=p["last_name"] or "", licenses=lic.get(p["id"], [])) for p in provs]},
+                                    last=p["last_name"] or "", licenses=lic.get(p["id"], []),
+                                    disclosures=_disclosures(json.loads(p["disclosures_json"] or "{}"))) for p in provs]},
         "payers": {"selected": {p["payer_key"]: {"name": p["payer_name"], "group": p["payer_group"] or "", "program": p["program"],
                                                  "states": [x for x in (p["states"] or "").split(",") if x],
                                                  "stedi_payer_id": p["stedi_payer_id"] or "", "in_network": p["in_network"] or ""} for p in pay},
@@ -440,7 +456,9 @@ def save_answers_db(row: dict, a: dict, step: int | None) -> None:
             for k, col in PROV_COLS.items():
                 v = p.get(k)
                 vals[col] = (dstr(v) if k in PROV_DATES else ch(PROV_CHOICE[k], v) if k in PROV_CHOICE else norm_npi(v) if k == "npi"
-                             else norm_phone(v) if k == "phone" else st2(v) if k == "dea_state" else s(v, 2000 if k in PROV_LONG else 200))
+                             else norm_phone(v) if k == "phone" else st2(v) if k in PROV_STATES else s(v, 10) if k == "home_zip"
+                             else s(v, 2000 if k in PROV_LONG else 200))
+            vals["disclosures_json"] = json.dumps(_disclosures(p.get("disclosures")))
             pid = conn.execute("INSERT INTO cred_providers (submission_id, seq, uid, " + ", ".join(vals) + ") VALUES (?,?,?," +
                                ",".join("?" * len(vals)) + ")", (sid, i + 1, u, *vals.values())).lastrowid
             for j, x in enumerate([x for x in (p.get("licenses") or []) if isinstance(x, dict)][:8]):
@@ -506,7 +524,8 @@ def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
 
 def blank_like(a: dict) -> dict:
     keep = {"count", "location_count", "kind", "dba_yn", "license", "npi_status", "mode", "mailing_same", "remit_mode", "clia", "gl",
-            "wc", "caqh_status", "caqh_access", "dea_yn", "board", "uid", "ein_registered", "roster", "hours_same_all"}
+            "wc", "caqh_status", "caqh_access", "dea_yn", "board", "uid", "ein_registered", "roster", "hours_same_all", "cds_yn",
+            "covering_yn", "practice_locations"}
 
     def walk(v, key=""):
         if isinstance(v, dict):
@@ -610,6 +629,7 @@ def lists(request: Request):
     return {"states": STATES, "state_names": STATE_NAMES, "specialties": SPECIALTIES, "ehrs": EHRS, "credentials": CREDENTIALS,
             "choices": CHOICES, "labels": LABELS, "upload_kinds": UPLOAD_KINDS, "allowed_ext": sorted(UPLOAD_EXT),
             "max_upload_mb": MAX_UPLOAD // (1024 * 1024), "max_providers": MAX_PROVIDERS,
+            "disclosures": [{"key": k, "q": q} for k, q in DISCLOSURES],
             "templates": [{"file": "bank_letter_template_eft.docx", "label": "Bank letter template (EFT / direct deposit)"},
                           {"file": "bank_letter_template_account_verification.docx", "label": "Bank account verification letter template"},
                           {"file": "provider_roster_template.xlsx", "label": "Provider roster template (16+ providers)"}],
@@ -1197,6 +1217,7 @@ def admin_detail(request: Request, sub_id: int):
     b["summary"] = summary_row(r, request)
     b["labels"] = LABELS
     b["secure_kinds"] = SECURE_KINDS
+    b["disclosures"] = [{"key": k, "q": q} for k, q in DISCLOSURES]
     return b
 
 

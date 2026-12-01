@@ -1,5 +1,5 @@
 /* Credentialing Kickoff wizard. The server is the source of truth for validation (errors come back on every save).
-   Sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account) are sent once, stored encrypted, and only
+   Sensitive values (TIN, SSNs, DOBs, owner and provider home street, bank routing/account) are sent once, stored encrypted, and only
    ever shown back as masks. They are never put in the answers object and never kept after the server accepts them. */
 (() => {
   "use strict";
@@ -141,6 +141,16 @@
       : `<div class="upload"><span>⬆️</span><input type="file" id="${fid(path)}" data-upload="${kind}" data-ref="${esc(ref)}" accept="${(L.allowed_ext || []).join(",")}"><span class="muted">PDF, image, Word, Excel or CSV · up to ${L.max_upload_mb || 10} MB</span></div>`;
     return wrap(path, label, inner, hint, required);
   }
+  /* Attestation / disclosure questions (the payer-application health and history questions). Yes/No each; any Yes asks for an explanation. */
+  function disclosureBlock(r, p, i) {
+    const qs = L.disclosures || [], d = r.disclosures || {};
+    const answered = qs.filter((q) => d[q.key]).length, anyYes = qs.some((q) => d[q.key] === "Y");
+    return `<h4>Attestation questions</h4>
+      <p class="hint">Payers ask every provider these questions. ${answered}/${qs.length} answered.</p>
+      ${answered < qs.length ? `<div class="btn-row tight"><button class="btn btn-ghost btn-small" type="button" data-discno="${i}">The answer to every question below is No</button></div>` : ""}
+      ${qs.map((q, n) => chips(`${p}.disclosures.${q.key}`, `${n + 1}. ${esc(q.q)}`, YN, { small: true })).join("")}
+      ${anyYes ? text(p + ".disclosure_explain", "Please explain each question answered Yes (dates, details, outcome)", { area: true, max: 2000 }) : ""}`;
+  }
   const sec = (t) => `<h2 class="sec-title">${t}</h2>`;
   const note = (html) => `<div class="secnote">${html}</div>`;
   const zipField = (path, label = "ZIP") => text(path, label, { inputmode: "numeric", max: 10, hint: "City and state fill in from the ZIP." });
@@ -238,7 +248,7 @@
         ${clarPanel()}
         <p>We start with the quick, click-to-answer questions and save the paperwork for last. Most questions are a simple <b>Yes</b> or <b>No</b>. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
-        <div class="callout privacy"><b>Have these handy:</b> IRS EIN letter (CP575 or 147C), signed W-9, lease for each location, liability insurance certificates, a bank letter or voided check, and for each provider: license, DEA, malpractice certificate, CV, NPI and CAQH ID.</div>
+        <div class="callout privacy"><b>Have these handy:</b> IRS EIN letter (CP575 or 147C), signed W-9, lease for each location, liability insurance certificates, a bank letter or voided check, and for each provider: license, DEA and state CDS certificates, board certification, malpractice certificate, CV, highest-degree diploma, NPI and CAQH ID.</div>
         <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites or your bank. When we need access, we'll ask you to grant it to Continuant Healthcare Solutions directly.</div>
         <span class="hipaa">🛡️ SSNs, birth dates, TIN and bank numbers are encrypted · private uploads</span>`;
     },
@@ -383,14 +393,29 @@
           ${r.npi ? "" : `<button class="btn-link" type="button" data-npifind="${i}">Don't know the NPI? Search by name</button><div id="npifind-${i}"></div>`}
           <div class="row-3">${text(p + ".first", "First name")}${text(p + ".last", "Last name")}${select(p + ".credentials", "Degree / credentials", creds)}</div>
           <div class="row-2">${text(p + ".specialty", "Specialty", { list: "dl-spec" })}${text(p + ".taxonomy", "Taxonomy code", { required: false, hint: "Filled from NPPES when you look up the NPI." })}</div>
-          <div class="row-3">${text(p + ".email", "Email", { type: "email" })}${text(p + ".phone", "Phone", { type: "tel", required: false })}${date(p + ".start_date", "Start date with your group")}</div>
+          <div class="row-3">${text(p + ".email", "Provider email", { type: "email", hint: "The provider's own email, not the office manager's." })}${text(p + ".phone", "Phone", { type: "tel", required: false })}${date(p + ".start_date", "Effective date with your group")}</div>
+          <h4>Quick questions</h4>
+          ${chips(p + ".gender", "Gender", opt("provider.gender"), { small: true })}
+          ${chips(p + ".midlevel", "Is this a midlevel provider (NP, PA, CNM, CRNA, etc.)?", YN, { small: true })}
+          ${r.midlevel === "Y" ? text(p + ".supervising_physician", "Supervising / collaborating physician", { required: false, hint: "Only if your state or the payers require one." }) : ""}
+          ${chips(p + ".practice_locations", "How many of your locations will this provider see patients at?", opt("provider.locations"), { small: true })}
+          ${r.practice_locations === "loc_some" ? text(p + ".practice_locations_detail", "Which locations?", { area: true, max: 2000 }) : ""}
+          ${chips(p + ".covering_yn", "Does this provider have a covering physician?", opt("provider.covering_yn"), { small: true, hint: "Choose Not applicable if your state or specialty doesn't require one." })}
+          ${r.covering_yn === "Y" ? text(p + ".covering_name", "Covering physician's name") : ""}
+          <h4>Personal details</h4>
           <div class="row-2">${secure(`providers.${r.uid}.dob`, "Date of birth", p + ".dob", { type: "date", max: 10, hint: "Encrypted. Only the birth year is shown back." })}${secure(`providers.${r.uid}.ssn`, "SSN", p + ".ssn", { inputmode: "numeric", ph: "123-45-6789", max: 11 })}</div>
+          <div class="row-3">${text(p + ".birth_city", "City of birth")}${text(p + ".birth_state", "State of birth", { required: false, hint: "If born in the US." })}${text(p + ".birth_country", "Country of birth", { ph: "United States" })}</div>
+          <div class="row-3">${zipField(p + ".home_zip", "Home ZIP")}${text(p + ".home_city", "Home city")}${stateSel(p + ".home_state", "Home state")}</div>
+          ${secure(`providers.${r.uid}.home_street`, "Home street address", p + ".home_street", { max: 120, hint: "Encrypted. Never shown back in full." })}
           <h4>State licenses</h4>${lic}<div class="err" data-err="${p}.licenses"></div><button class="btn btn-ghost btn-small" type="button" data-addlic="${i}">+ Add another state license</button>
-          <h4>DEA & board certification</h4>
+          ${uploadBox("provider_license", "Professional license (or license verification report)", "", r.uid)}
+          <h4>DEA, CDS & board certification</h4>
           ${chips(p + ".dea_yn", "DEA registration?", opt("provider.dea_yn"), { small: true })}
-          ${r.dea_yn === "Y" ? `<div class="row-3">${text(p + ".dea_number", "DEA number", { max: 9 })}${stateSel(p + ".dea_state", "DEA state", { required: false })}${date(p + ".dea_exp", "Expires")}</div>` : ""}
+          ${r.dea_yn === "Y" ? `<div class="row-3">${text(p + ".dea_number", "DEA number", { max: 9 })}${stateSel(p + ".dea_state", "DEA state", { required: false })}${date(p + ".dea_exp", "Expires")}</div>${uploadBox("provider_dea", "DEA certificate", "", r.uid)}` : ""}
+          ${chips(p + ".cds_yn", "State CDS (controlled dangerous substances) registration?", opt("provider.cds_yn"), { small: true, hint: "Choose Not applicable if it isn't required for this specialty or state." })}
+          ${r.cds_yn === "Y" ? `<div class="row-3">${text(p + ".cds_number", "CDS number", { max: 40 })}${stateSel(p + ".cds_state", "CDS state")}${date(p + ".cds_exp", "Expires")}</div>${uploadBox("provider_cds", "State CDS certificate", "", r.uid)}` : ""}
           ${chips(p + ".board", "Board certified?", opt("provider.board"), { small: true })}
-          ${r.board === "Y" ? `<div class="row-2">${text(p + ".board_name", "Certifying board")}${date(p + ".board_exp", "Expires", { required: false })}</div>` : ""}
+          ${r.board === "Y" ? `<div class="row-2">${text(p + ".board_name", "Certifying board")}${date(p + ".board_exp", "Expires", { required: false })}</div>${uploadBox("provider_board", "Board certification", "", r.uid)}` : ""}
           <h4>CAQH ProView</h4>
           ${chips(p + ".caqh_status", "CAQH ProView profile", opt("provider.caqh_status"))}
           ${["active", "needs_update"].includes(r.caqh_status) ? `${text(p + ".caqh_id", "CAQH ID", { inputmode: "numeric", max: 9 })}
@@ -405,12 +430,14 @@
           ${date(p + ".mal_exp", "Expires", { required: false })}` : ""}
           ${uploadBox("provider_coi", "Malpractice certificate of insurance", "", r.uid)}
           <h4>Education & history</h4>
-          ${uploadBox("provider_cv", "CV (5-year work history, month/year)", "", r.uid)}
+          ${uploadBox("provider_cv", "CV / resume", "List employment and education with dates as MM/YY - MM/YY.", r.uid)}
+          ${uploadBox("provider_diploma", "Highest-degree diploma", "Proof of the highest degree earned. Example: a cardiologist attaches the MD/DO diploma; an LCSW attaches the LCSW diploma.", r.uid)}
           ${text(p + ".education", "Professional school, degree and graduation year", { area: true, max: 2000 })}
           ${yn(p + ".training", "Did this provider complete a residency, fellowship or supervised training?", "Residency / fellowship / supervised training", { area: true, required: false, max: 2000 })}
           ${yn(p + ".hospitals", "Does this provider have hospital privileges?", "Hospital privileges", { area: true, required: false, max: 2000 })}
           ${yn(p + ".gaps", "Any gap over 6 months in work history in the last 5 years?", "Please explain the gap(s)", { area: true, max: 2000 })}
-          ${yn(p + ".existing_enrollments", "Is this provider already enrolled with any insurance plans?", "Which plans?", { area: true, required: false, max: 2000 })}</div>`;
+          ${yn(p + ".existing_enrollments", "Is this provider already enrolled with any insurance plans?", "Which plans?", { area: true, required: false, max: 2000 })}
+          ${disclosureBlock(r, p, i)}</div>`;
       }).join("");
       return `${editBanner()}${eb(6)}<h1>Providers</h1>
         ${note("Add each provider who will be credentialed. Tip: enter the NPI and click <b>Look up &amp; fill</b> to fill name, credentials and taxonomy from the national registry.")}
@@ -639,6 +666,11 @@
       dirty = true; await saveNow(); render(true);
       if (t.dataset.val === "Y") { const el = document.getElementById(fid(p)); if (el) el.focus(); }
       return;
+    }
+    if (t.dataset.discno) {
+      const r = get(`providers.list.${t.dataset.discno}`); if (!r) return;
+      r.disclosures = r.disclosures || {}; (L.disclosures || []).forEach((q) => { if (!r.disclosures[q.key]) r.disclosures[q.key] = "N"; });
+      dirty = true; await saveNow(); render(true); return;
     }
     if (t.dataset.roster) { set("providers.roster", t.dataset.roster === "Y"); dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }

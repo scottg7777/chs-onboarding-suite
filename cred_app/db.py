@@ -1,7 +1,7 @@
 """SQLite storage for Credentialing Kickoff (var/cred_implementation.db; /var/data on Render).
 
 Normalized schema. Field values are never written to logs. No password of any kind has a column.
-Highly sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account numbers) live only in
+Highly sensitive values (TIN, SSNs, DOBs, owner and provider home street, bank routing/account numbers) live only in
 cred_secure, Fernet-encrypted, keyed by a stable path, with a masked display value (last 4).
 Uploaded files are Fernet-encrypted in cred_upload_blobs and are never served publicly.
 """
@@ -292,9 +292,23 @@ def tx() -> Iterator[sqlite3.Connection]:
             conn.close()
 
 
+# Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
+EXTRA_COLS = {
+    # Jotform "Provider Questionnaire - Onboarding" parity (provider home street is encrypted in cred_secure)
+    "cred_providers": ["gender", "birth_city", "birth_state", "birth_country", "home_city", "home_state", "home_zip",
+                       "practice_locations", "practice_locations_detail", "cds_yn", "cds_number", "cds_state", "cds_exp",
+                       "covering_yn", "covering_name", "midlevel", "supervising_physician", "disclosures_json", "disclosure_explain"],
+}
+
+
 def init() -> None:
     with tx() as c:
         c.executescript(re.sub(r"--[^\n]*", "", SCHEMA))
+        for t, cols in EXTRA_COLS.items():
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({t})").fetchall()}
+            for col in cols:
+                if col not in have:
+                    c.execute(f"ALTER TABLE {t} ADD COLUMN {col} TEXT")
     try:
         os.chmod(SQLITE_PATH, 0o600)
     except OSError:

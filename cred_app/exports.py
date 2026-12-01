@@ -14,7 +14,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from .validation import DAY_NAMES, DAYS, LABELS, UPLOAD_LABELS
+from .validation import DAY_NAMES, DAYS, DISCLOSURE_KEYS, LABELS, UPLOAD_LABELS
 
 NAVY, TEAL, RED = "0B1F1A", "0A7064", "B42318"
 HFILL = PatternFill("solid", fgColor=NAVY)
@@ -117,6 +117,14 @@ def _tasks_sheet(ws, b: dict):
     _status_format(ws, hr + 1, last, "K", len(cols), STATUSES)
 
 
+def _disc(d: dict, nq: int) -> str:
+    yes = [k.replace("_", " ") for k in DISCLOSURE_KEYS if d.get(k) == "Y"]
+    done = sum(1 for k in DISCLOSURE_KEYS if d.get(k))
+    if done < nq:
+        return f"{done}/{nq} answered" + (f"; Yes: {', '.join(yes)}" if yes else "")
+    return f"Yes: {', '.join(yes)}" if yes else f"All {nq} No"
+
+
 def _info_sheet(ws, b: dict):
     inf = b["info_needed"]
     _title(ws, "Info still needed", "Auto-built from the form (Onboarding Notes). Group items first, then each provider.")
@@ -156,7 +164,8 @@ def _maint_sheet(ws, b: dict):
         for x in p.get("licenses") or []:
             if x.get("exp"):
                 rows.append([_d(x["exp"]), f"{x.get('state', '')} license {x.get('type') or ''}".strip(), n])
-        for k, lab in (("dea_exp", "DEA registration"), ("board_exp", "Board certification"), ("mal_exp", "Malpractice COI")):
+        for k, lab in (("dea_exp", "DEA registration"), ("cds_exp", "State CDS registration"), ("board_exp", "Board certification"),
+                       ("mal_exp", "Malpractice COI")):
             if p.get(k):
                 rows.append([_d(p[k]), lab, n])
     cv, bu = a["coverage"], a["business"]
@@ -254,8 +263,12 @@ def submission_xlsx(b: dict) -> bytes:
     _title(pv, "Providers", "DOB and SSN masked. No CAQH/PECOS passwords are collected.")
     cols = ["#", "First", "Last", "Credentials", "NPI", "Specialty", "Taxonomy", "Email", "Phone", "DOB", "SSN", "Start date", "Licenses",
             "DEA", "Board", "CAQH", "CAQH ID", "CHS CAQH access", "Medicare PTAN", "PECOS access", "Malpractice", "Mal. exp",
-            "Education", "Training", "Hospitals", "Gaps", "Existing enrollments"]
-    _header(pv, 4, cols, [4, 12, 14, 10, 12, 18, 18, 22, 14, 12, 13, 12, 30, 22, 20, 14, 10, 10, 12, 10, 26, 11, 30, 30, 24, 24, 30])
+            "Education", "Training", "Hospitals", "Gaps", "Existing enrollments",
+            "Gender", "Birth place", "Home street", "Home city/state/ZIP", "Locations seen", "State CDS", "Covering physician",
+            "Midlevel", "Supervising physician", "Attestation", "Attestation explanation"]
+    _header(pv, 4, cols, [4, 12, 14, 10, 12, 18, 18, 22, 14, 12, 13, 12, 30, 22, 20, 14, 10, 10, 12, 10, 26, 11, 30, 30, 24, 24, 30,
+                          10, 24, 18, 24, 22, 24, 20, 9, 22, 30, 40])
+    nq = len(DISCLOSURE_KEYS)
     rows = []
     for i, p in enumerate(a["providers"]["list"]):
         u = p["uid"]
@@ -266,8 +279,14 @@ def submission_xlsx(b: dict) -> bytes:
                      f"{p['board_name']} exp {p['board_exp']}".strip() if p["board"] == "Y" else L(p["board"]),
                      L(p["caqh_status"]), p["caqh_id"], L(p["caqh_access"]) + (f" (login holder: {p['caqh_login_holder']})" if p["caqh_login_holder"] else ""),
                      p["medicare_ptan"], L(p["pecos_access"]), f"{p['mal_carrier']} {p['mal_policy']} {p['mal_limits']}".strip(), _d(p["mal_exp"]),
-                     p["education"], p["training"], p["hospitals"], p["gaps"], p["existing_enrollments"]])
-    _rows(pv, 5, rows, wrap=(13, 23, 24, 25, 26, 27), dates=(12, 22))
+                     p["education"], p["training"], p["hospitals"], p["gaps"], p["existing_enrollments"],
+                     L(p.get("gender")), ", ".join(x for x in (p.get("birth_city"), p.get("birth_state"), p.get("birth_country")) if x),
+                     m.get(f"providers.{u}.home_street", ""), " ".join(x for x in (p.get("home_city"), p.get("home_state"), p.get("home_zip")) if x),
+                     L(p.get("practice_locations")) + (f": {p['practice_locations_detail']}" if p.get("practice_locations_detail") else ""),
+                     f"{p['cds_number']} {p['cds_state']} exp {p['cds_exp']}".strip() if p.get("cds_yn") == "Y" else L(p.get("cds_yn")),
+                     p.get("covering_name") if p.get("covering_yn") == "Y" else L(p.get("covering_yn")), L(p.get("midlevel")),
+                     p.get("supervising_physician") or "", _disc(p.get("disclosures") or {}, nq), p.get("disclosure_explain") or ""])
+    _rows(pv, 5, rows, wrap=(13, 23, 24, 25, 26, 27, 37, 38), dates=(12, 22))
 
     py = wb.create_sheet("Payers")
     _title(py, "Target payers", "From the payer picker (Stedi payer list, CMS MAC map, Continuant Healthcare Solutions-verified Medicaid MCO lists) plus typed entries.")
