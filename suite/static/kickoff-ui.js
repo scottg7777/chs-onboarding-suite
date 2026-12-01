@@ -1,5 +1,5 @@
 /* Shared wizard components for both onboarding forms (Credentialing Kickoff /cred and RCM Onboarding /rcm):
-   completion bar, "here's what we heard" Qwilr recap, invoice & payment section (with the quick-pay pay-in-full option)
+   completion bar, Executive Summary Qwilr recap, invoice & payment section (with the quick-pay pay-in-full option)
    and the ZIP / address-check lookups. Each wizard passes a small context object; nothing here holds form data. */
 (() => {
   "use strict";
@@ -21,11 +21,24 @@
     const bad = (s) => by[s] && by[s].length;
     const done = order.filter((s) => !bad(s)).length;
     $("#sec-done").textContent = `${done} of ${order.length} sections complete`;
-    $("#cheer").textContent = pct >= 100 ? "All set! 🎉" : pct >= 75 ? "Almost there!" : pct >= 50 ? "Over halfway!" : pct >= 20 ? "Great progress!" : "Great start! Easy questions first.";
+    $("#cheer").textContent = pct >= 100 ? "All set! 🎉" : pct >= 75 ? "Almost there!" : pct >= 50 ? "Over halfway!" : pct >= 20 ? "Great progress!" : "Great start!";
     $("#dots").innerHTML = order.map((s, i) => `<li><button type="button" class="dot-step ${bad(s) ? "" : "ok"} ${s === step ? "cur" : ""}" data-goto="${s}" title="${esc(steps[s])}" aria-label="Section ${i + 1}: ${esc(steps[s])}${bad(s) ? "" : " (complete)"}">${bad(s) ? i + 1 : "✓"}</button><span>${esc(steps[s])}</span></li>`).join("");
   }
 
-  /* "Here's what we heard from you": recap of the signed Qwilr proposal + "Did we get this right?" */
+  /* Executive Summary: bullet recap of the signed Qwilr proposal + "Did we get this right?" */
+  function fallbackSentences(text, n) {
+    const t = String(text || "").replace(/\s+/g, " ").trim()
+      .replace(/(?:^|\s)About (?:Physician Practice Specialists|PPS|Continuant Healthcare Solutions|CHS|Metolius Health)\b.*/i, "")
+      .trim();
+    if (!t) return [];
+    return t.split(/(?<=[.!?])\s+(?=[A-Z"'(])/).map((s) => s.trim()).filter((s) => s.length > 20).slice(0, n);
+  }
+  function recapSummaryHtml(r) {
+    const bullets = Array.isArray(r.summary_bullets) ? r.summary_bullets.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    const items = bullets.length ? bullets : fallbackSentences(r.summary || "", 3);
+    if (!items.length) return "";
+    return `<ul class="recap-bullets">${items.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>`;
+  }
   function recapPanel(S, o = {}) {
     const r = S.recap; if (!r) return "";
     const facts = [["🚀", "Project start", r.start_date ? longDate(r.start_date) : "As soon as this form is in"],
@@ -38,11 +51,12 @@
     const firstDue = p && p.items ? p.items.find((x) => x.status === "due" && x.kind === "one_time") : null;
     const teaser = p && p.billed_elsewhere ? `<div class="pay-teaser">💳 Your invoice and payment options are in your ${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"} form.</div>`
       : p && p.items && p.items.length ? `<div class="pay-teaser">💳 ${p.quick_pay && p.quick_pay.available ? `Pay in full by ${esc(longDate(p.quick_pay.deadline))} and save ${p.quick_pay.percent}%, or pay on the regular schedule.` : firstDue ? `Your first invoice (<b>${esc(firstDue.amount)}</b>) is ready.` : "Your payment schedule is ready."} <button class="btn-link" type="button" data-gopay="1">See invoice &amp; payment options</button></div>` : "";
-    return `<div class="recap" id="recap"><p class="eyebrow">Here's what we heard from you</p>
-      ${r.summary ? `<p class="recap-sum">${esc(r.summary)}</p>` : ""}
+    const hasBullets = Array.isArray(r.summary_bullets) && r.summary_bullets.some((x) => String(x || "").trim());
+    return `<div class="recap" id="recap"><p class="eyebrow">Executive Summary</p>
+      ${recapSummaryHtml(r)}
       <div class="facts">${facts.map(([i, k, v]) => `<div class="fact"><span class="fi">${i}</span><div><small>${esc(k)}</small><b>${esc(v)}</b></div></div>`).join("")}</div>
-      ${r.goals && r.goals.length ? `<h3>Your goals</h3><ul class="ticks">${r.goals.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
-      ${r.special_notes && r.special_notes.length ? `<h3>Things we'll keep in mind</h3><ul class="notes">${r.special_notes.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      ${!hasBullets && r.goals && r.goals.length ? `<h3>Your goals</h3><ul class="ticks">${r.goals.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      ${!hasBullets && r.special_notes && r.special_notes.length ? `<h3>Things we'll keep in mind</h3><ul class="notes">${r.special_notes.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
       ${items ? `<details class="sold"><summary>What's included in your agreement</summary><table class="sold-t"><tbody>${items}</tbody></table></details>` : ""}
       <div class="field yn-recap"><label>Did we get this right?</label><div class="chips small" role="radiogroup">${[["Y", "Yes, that's right"], ["N", "Not quite"]].map(([v, lab]) => `<button type="button" class="chip" role="radio" data-recap="${v}" aria-pressed="${conf === v}">${lab}</button>`).join("")}</div>
         ${conf === "Y" ? '<div class="hint ok-hint">Thank you! Let\'s get started.</div>' : ""}

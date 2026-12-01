@@ -71,8 +71,7 @@ the SQLite file name are unchanged, so existing links keep working.
   unchanged, so in-progress forms resume where they were and keep all answers. Optional "N/A" text questions are Yes/No click
   boxes (No stores `N/A`, as before); entity type and the roster question are click boxes too. The group NPI is asked in
   section 1 so its registry lookup can prefill the practice. Big completion bar with % and one dot per section (click to jump).
-- **Recap**: the welcome page starts with "Here's what we heard from you" (summary, goals, start date, providers, payers,
-  location, special notes, what's included) and a Yes / Not quite confirmation (`PUT /cred/api/f/{token}/recap-confirm`).
+- **Recap**: the welcome page starts with an "Executive Summary" of the signed Qwilr proposal as short bullet points (not the full opening letter), then start date / providers / payers / location tiles, what's included, and a Yes / Not quite confirmation (`PUT /cred/api/f/{token}/recap-confirm`).
 - **Lookups** (server-side; page CSP unchanged): ZIP → city/state/county (zippopotam.us + FCC Area API), "Check address"
   (USPS Addresses API v3 if `USPS_CLIENT_ID`/`USPS_CLIENT_SECRET` are set, else the free US Census geocoder; fills county),
   NPI Registry: group NPI fills legal name, specialty, phone, fax, primary location; provider NPI also fills the first state

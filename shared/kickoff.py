@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS ix_{P}pay_sub ON {P}_payments(submission_id)
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "deal_recap": {"billing_home": "TEXT"},
+    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT"},
     "payments": {"paid_cents": "INTEGER", "paid_option": "TEXT"},
     "billing": {"payment_option": "TEXT", "payment_option_at": "TEXT", "quick_pay_percent": "REAL", "quick_pay_deadline": "TEXT",
                 "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT"},
@@ -238,7 +238,7 @@ class Kickoff:
         rc = self.recap_row(sub_id)
         if not rc or not rc["published"]:
             return None
-        return {"summary": rc["summary"] or "", "goals": _jl(rc["goals_json"]), "special_notes": _jl(rc["special_notes_json"]),
+        return {"summary": rc["summary"] or "", "summary_bullets": _jl(rc.get("summary_bullets_json")), "goals": _jl(rc["goals_json"]), "special_notes": _jl(rc["special_notes_json"]),
                 "start_date": rc["start_date"], "provider_count": rc["provider_count"], "payer_count": rc["payer_count"], "location": rc["location"] or "",
                 "line_items": _jl(rc["line_items_json"]), "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
                 "terms": _jl(rc["terms_text_json"]), "confirmed": rc["customer_confirmed"] or "", "correction": rc["customer_correction"] or "",
@@ -292,7 +292,8 @@ class Kickoff:
         home = _s(b.get("billing_home"), 10).lower()
         home = home if home in ("cred", "rcm") else (prev.get("billing_home") if prev and prev.get("billing_home") else self.app)
         vals = {"deal_id": deal_id, "hubspot_deal_id": hs_id or None, "proposal_name": _s(rc.get("proposal_name"), 200),
-                "summary": _s(rc.get("summary"), 2400), "goals_json": json.dumps(_strs(rc.get("goals"))),
+                "summary": _s(rc.get("summary"), 2400), "summary_bullets_json": json.dumps(_strs(rc.get("summary_bullets"), 8, 400)),
+                "goals_json": json.dumps(_strs(rc.get("goals"))),
                 "special_notes_json": json.dumps(_strs(rc.get("special_notes"))), "start_date": _dstr(rc.get("start_date")) or None,
                 "provider_count": pc if isinstance(pc, int) and 0 < pc < 1000 else None,
                 "payer_count": rc.get("payer_count") if isinstance(rc.get("payer_count"), int) and 0 < rc["payer_count"] < 500 else None,
@@ -431,7 +432,8 @@ class Kickoff:
                                                    "location", "one_time_total", "recurring_monthly", "accepted", "accepted_at", "published",
                                                    "customer_confirmed", "customer_correction", "confirmed_at", "source", "pushed_at", "billing_home")}
             out["recap"]["billing_home"] = out["recap"]["billing_home"] or self.app
-            out["recap"].update(goals=_jl(rc["goals_json"]), special_notes=_jl(rc["special_notes_json"]), line_items=_jl(rc["line_items_json"]),
+            out["recap"].update(summary_bullets=_jl(rc.get("summary_bullets_json")), goals=_jl(rc["goals_json"]), special_notes=_jl(rc["special_notes_json"]),
+                                line_items=_jl(rc["line_items_json"]),
                                 terms=_jl(rc["terms_text_json"]), payment_terms=_jd(rc["payment_terms_json"]), schedule_notes=_jl(rc["schedule_notes_json"]))
         return out
 

@@ -29,6 +29,7 @@ TERMS = {"items": [
      "due": "months_after_acceptance:6", "applies_to": "recurring"},
     {"kind": "due_timing", "source": "msa", "text": "Invoices are due upon receipt.", "due": "upon_receipt"}]}
 RECAP = {"proposal_name": "Synthetic Clinic - Credentialing", "summary": "Synthetic Test Clinic is opening a new practice with two providers.",
+         "summary_bullets": ["Opening a new practice with two providers.", "Scope: credentialing for both providers with 5 payers."],
          "goals": ["Launch insurance billing", "Enroll both providers with 5 payers"], "special_notes": ["Mostly cash-based today"],
          "start_date": "2026-11-30", "provider_count": 2, "payer_count": 5, "location": "Testville, WA",
          "line_items": [{"name": "New Practice Contracting 5 payers", "qty": 1, "unit_price": 2500, "line_total": 2500, "billing_type": "one-time"},
@@ -108,6 +109,7 @@ def test_recap_preview_publish_and_payments(form):
     assert a.post(f"/cred/api/admin/submissions/{form['id']}/recap/publish", json={"published": True}).status_code == 200
     st = c.get(f"/api/f/{tok}").json()
     assert st["recap"]["goals"] == RECAP["goals"] and st["recap"]["provider_count"] == 2
+    assert st["recap"]["summary_bullets"] == RECAP["summary_bullets"]
     assert st["payments"]["due_now_cents"] == 215000 and st["payments"]["items"][2]["status"] == "waiting"
     pay1 = st["payments"]["items"][0]
     if not st["payments"]["stripe_enabled"]:
