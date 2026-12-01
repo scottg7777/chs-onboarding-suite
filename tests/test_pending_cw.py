@@ -27,7 +27,7 @@ def test_cred_pending_cw_prefill_questions_and_hubspot_dedupe():
     hs = str(random.randint(10**11, 10**12 - 1))
     d1, d2 = 990_000_000 + random.randint(0, 999_999), 980_000_000 + random.randint(0, 999_999)
     s = _sync("cred")
-    body = {"deal_id": d1, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "credentialing_sold": True,
+    body = {"deal_id": d1, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "credentialing_sold": True, "unified": False,
             "practice_name": "Synthetic Test Clinic LLC", "contact_name": "Test Person", "contact_email": "pending.cw.test@example.com",
             "prefill": {"business": {"npi_status": "have", "type2_npi": "1234567893", "specialty": "Family Medicine", "ssn": "no"},
                         "practice": {"phone": "(555) 010-0000", "mailing": {"street1": "1 Test Way", "city": "Testville", "state": "WA", "zip": "98000"}},
@@ -43,7 +43,7 @@ def test_cred_pending_cw_prefill_questions_and_hubspot_dedupe():
     try:
         # Same HubSpot deal arriving through the other flow (Notify Closed/Won, different local deal id) reuses the form.
         r2 = s.post("/api/sync/provision", json={"deal_id": d2, "hubspot_deal_id": hs, "practice_name": "Synthetic Test Clinic LLC",
-                                                 "is_test": True, "credentialing_sold": True,
+                                                 "is_test": True, "credentialing_sold": True, "unified": False,
                                                  "clarifications": [{"key": "group_npi", "question": "changed text must not duplicate"},
                                                                     {"key": "providers", "question": "Which providers should we credential?"}]})
         assert r2.status_code == 200 and r2.json()["existing"] is True and r2.json()["id"] == sid and r2.json()["link"] == p1["link"]

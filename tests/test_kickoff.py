@@ -87,7 +87,8 @@ def form():
     deal = 970_000_000 + random.randint(0, 999_999)
     r = _sync().post("/api/sync/provision", json={"deal_id": deal, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True,
                                                   "credentialing_sold": True, "practice_name": "Synthetic Test Clinic LLC",
-                                                  "contact_name": "Test Person", "contact_email": "kickoff.test@example.com"})
+                                                  "contact_name": "Test Person", "contact_email": "kickoff.test@example.com",
+                                                  "unified": False})   # legacy standalone form
     assert r.status_code == 200, r.text
     p = r.json()
     a = _admin()
@@ -202,7 +203,7 @@ def test_lookups_and_rename(form):
     html = httpx.get(f"{BASE}/cred/f/{tok}").text
     assert "Credentialing Kickoff" in html and "Cred Implementation" not in html
     js = httpx.get(f"{BASE}/cred/static/wizard.js").text
-    assert "const ORDER = [1, 4, 7, 2, 3, 5, 6]" in js and "data-yn" in js
+    assert "let ORDER = [1, 4, 7, 2, 3, 5, 6]" in js and "data-yn" in js and "setupIntake" in js
 
 
 def test_recap_provider_count_source_is_kept_and_shown_to_admin(form):

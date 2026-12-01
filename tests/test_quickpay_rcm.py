@@ -67,7 +67,7 @@ def _admin(app):
 
 def _provision(app, deal, hs):
     body = {"deal_id": deal, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "practice_name": "Synthetic Test Clinic LLC",
-            "contact_name": "Test Person", "contact_email": "kickoff.test@example.com"}
+            "contact_name": "Test Person", "contact_email": "kickoff.test@example.com", "unified": False}   # legacy standalone form
     body.update({"credentialing_sold": True} if app == "cred" else {"rcm_purchased": 1, "rcm_sold": "Yes"})
     r = _sync(app).post("/api/sync/provision", json=body)
     assert r.status_code == 200, r.text

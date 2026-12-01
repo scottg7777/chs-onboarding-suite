@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import billing, db, exports, lookups, matched_records as mrec, tasks as taskgen
+from . import billing, db, exports, intake, lookups, matched_records as mrec, tasks as taskgen
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
 
@@ -347,8 +347,9 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
                      "remit": {k: g("remit_" + k) for k in ADDR},
                      "hours": {d: {"open": (hours.get(d) or {}).get("open_time") or "", "close": (hours.get(d) or {}).get("close_time") or "",
                                    "closed": bool((hours.get(d) or {}).get("closed"))} for d in DAYS}},
-        "locations": [{k: l[k] or "" for k in ("name", "street1", "street2", "city", "state", "zip", "county", "phone", "landlord",
-                                                "lease_start", "lease_end")} for l in locs],
+        "locations": [{k: l.get(k) or "" for k in ("name", "street1", "street2", "city", "state", "zip", "county", "phone", "landlord",
+                                                    "lease_start", "lease_end", "group_npi")} for l in locs],
+        "billing_contacts": _billing_contacts(r.get("billing_contacts_json")),
         "coverage": {"clia": g("clia"), "clia_number": g("clia_number"), "gl": g("gl_coverage"), "gl_carrier": g("gl_carrier"),
                      "gl_policy": g("gl_policy"), "gl_eff": g("gl_effective"), "gl_exp": g("gl_expiration"), "wc": g("wc_coverage"),
                      "wc_carrier": g("wc_carrier"), "wc_policy": g("wc_policy"), "wc_eff": g("wc_effective"), "wc_exp": g("wc_expiration")},
@@ -367,6 +368,19 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
         "practice_locations_other": r.get("practice_locations_other") or "",
     }
     return a, r
+
+
+def _billing_contacts(raw: Any) -> dict:
+    """RCM billing contacts (asked in Section 1 'Owners & contacts' when billing is sold)."""
+    try:
+        d = json.loads(raw) if isinstance(raw, str) and raw else (raw if isinstance(raw, dict) else {})
+    except ValueError:
+        d = {}
+    out = {}
+    for role in ("primary", "secondary"):
+        c = d.get(role) if isinstance(d.get(role), dict) else {}
+        out[role] = {k: str(c.get(k) or "") for k in ("first", "last", "email", "phone")}
+    return out
 
 
 def upload_counts(sub_id: int) -> dict[str, int]:
@@ -422,6 +436,11 @@ def save_answers_db(row: dict, a: dict, step: int | None) -> None:
         "providers_roster": 1 if pv.get("roster") else 0, "payers_other": s(py.get("other"), 3000),
         "workers_comp_text": s(py.get("workers_comp"), 1000), "updated_at": iso(now()),
     }
+    if isinstance(a.get("billing_contacts"), dict):
+        bc = _billing_contacts(a["billing_contacts"])
+        for role in bc.values():
+            role.update(first=s(role["first"], 80), last=s(role["last"], 80), email=s(role["email"], 254), phone=norm_phone(role["phone"]))
+        cols["billing_contacts_json"] = json.dumps(bc)
     if step is not None:
         cols["current_step"] = step
     tm = lambda v: v if re.fullmatch(r"\d{2}:\d{2}", s(v, 5)) else ""
@@ -441,10 +460,10 @@ def save_answers_db(row: dict, a: dict, step: int | None) -> None:
         conn.execute("DELETE FROM cred_locations WHERE submission_id = ?", (sid,))
         for i, l in enumerate([x for x in (a.get("locations") or []) if isinstance(x, dict)][:4]):
             conn.execute("INSERT INTO cred_locations (submission_id, seq, name, street1, street2, city, state, zip, county, phone, landlord, "
-                         "lease_start, lease_end) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         "lease_start, lease_end, group_npi) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (sid, i + 1, s(l.get("name"), 200), s(l.get("street1"), 200), s(l.get("street2"), 200), s(l.get("city"), 100),
                           st2(l.get("state")), s(l.get("zip"), 10), s(l.get("county"), 80), norm_phone(l.get("phone")),
-                          s(l.get("landlord"), 200), dstr(l.get("lease_start")), dstr(l.get("lease_end"))))
+                          s(l.get("landlord"), 200), dstr(l.get("lease_start")), dstr(l.get("lease_end")), norm_npi(l.get("group_npi"))))
         hours = D(pr, "hours")
         conn.execute("DELETE FROM cred_hours WHERE submission_id = ?", (sid,))
         for d in DAYS:
@@ -513,16 +532,29 @@ def _human_path(sub_id: int, path: str) -> str:
 
 def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
     a, r = load_answers(sub_id)
-    errs = validate(a, upload_counts(sub_id), set(secure_map(sub_id)), today_local())
+    ups, sec = upload_counts(sub_id), set(secure_map(sub_id))
+    errs = validate(a, ups, sec, today_local())
+    it = intake.by_host(sub_id)
+    if it:   # unified intake: identity + only the products sold on the deal
+        errs = intake.unified_errors(it, intake.enrich_answers(it, a), errs, ups, "business.tin" in sec, today_local())
     if extra_errors:
         errs.update(extra_errors)
-    total = len(validate(blank_like(a), {}, set(), today_local())) or 1
+    if it:
+        b = intake.blank_unified(it, blank_like(a))
+        total = len(intake.unified_errors(dict(it, rcm_submission_id=None), b, validate(b, {}, set(), today_local()), {}, False,
+                                          today_local())) or 1
+    else:
+        total = len(validate(blank_like(a), {}, set(), today_local())) or 1
     pct = max(0, min(100, round(100 * (1 - len(errs) / max(total, len(errs)))))) if r["status"] in EDITABLE else 100
     db.execute("UPDATE cred_submissions SET completeness_pct = ? WHERE id = ?", (pct, sub_id))
     by_step: dict[int, list[str]] = defaultdict(list)
     for k in errs:
-        by_step[step_of(k)].append(k)
+        by_step[intake.step_of(k, it) if it else step_of(k)].append(k)
     return {"errors": errs, "errors_by_step": by_step, "completeness_pct": pct}
+
+
+def intake_link(request: Request, token: str) -> str:
+    return f"{request.url.scheme}://{request.headers.get('host', request.url.netloc)}/intake/f/{token}"
 
 
 def blank_like(a: dict) -> dict:
@@ -549,8 +581,13 @@ def uploads_public(sub_id: int) -> list[dict]:
 def public_state(row: dict, request: Request, extra_errors: dict | None = None) -> dict:
     a, r = load_answers(row["id"])
     ev = evaluate(row["id"], extra_errors)
+    it = intake.by_host(row["id"])
+    if it:
+        a = intake.enrich_answers(it, a)
     return {"status": r["status"], "current_step": r["current_step"], "answers": a, "masks": secure_map(row["id"]),
-            "uploads": uploads_public(row["id"]), "resume_link": f"{base_url(request)}/f/{r['token']}",
+            "intake": intake.public(it) if it else None,
+            "uploads": uploads_public(row["id"]),
+            "resume_link": intake_link(request, r["token"]) if it else f"{base_url(request)}/f/{r['token']}",
             "expires_at": r["expires_at"], "submitted_at": r["submitted_at"], "edit_count": r["edit_count"],
             "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "",
             "clarifications": clarifications(row["id"], customer_only=True), "matched_records": matched_records_for(row["id"]),
@@ -685,6 +722,10 @@ def home(request: Request):
 @app.get("/f/{token}")
 def wizard_page(request: Request, token: str):
     limit(request, "page")
+    if TOKEN_RE.match(token or ""):
+        r = db.one("SELECT id FROM cred_submissions WHERE token = ?", (token,))
+        if r and intake.by_host(r["id"]):
+            return RedirectResponse(f"/intake/f/{token}", status_code=307)
     return _page("wizard.html")
 
 
@@ -765,7 +806,8 @@ async def put_answers(request: Request, token: str):
     body = await _json(request)
     a = body.get("answers") if isinstance(body.get("answers"), dict) else {}
     st = body.get("step")
-    step = st if isinstance(st, int) and 0 <= st <= 8 else None
+    it = intake.by_host(row["id"])
+    step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
     save_answers_db(row, a, step)
     if "matched_records_selected" in a:
         save_matched_records_selected(row["id"], a.get("matched_records_selected"))
@@ -785,9 +827,31 @@ async def put_answers(request: Request, token: str):
             idx = next((i for i, x in enumerate((a.get(m.group(1)) or {}).get("list") or []) if isinstance(x, dict) and x.get("uid") == m.group(2)), None)
             key = f"{m.group(1)}.list.{idx}.{m.group(3)}" if idx is not None else p
         extra[key] = msgs.get(k or "", "Please check this value.")
+    if it:
+        intake_after_save(it, a, sens, rejected)
     out = public_state(_row(row["id"]), request, extra or None)
     out["sens_rejected"] = rejected
     return out
+
+
+def intake_after_save(it: dict, a: dict, sens: dict, rejected: list[str]) -> None:
+    """Unified intake: consulting answers, RCM write-through (identity from Section 1 + RCM-only answers), customer identity."""
+    intake.save_consulting(it, a)
+    la, _ = load_answers(it["host_submission_id"])
+    la["rcm"] = a["rcm"] if isinstance(a.get("rcm"), dict) else intake.rcm_part_from(intake.rcm_answers(it))
+    tin_raw = None
+    if isinstance(sens.get("business.tin"), str) and "business.tin" not in rejected:
+        tin_raw = sens["business.tin"]
+    elif it.get("rcm_submission_id") and not intake.rcm_tin_on_file(it):
+        tin_raw = _secure_plain(it["host_submission_id"], "business.tin")
+    intake.save_rcm(it, la, tin_raw)
+    intake.save_identity(it, la)
+
+
+def _secure_plain(sub_id: int, path: str) -> str | None:
+    """Decrypts one stored value in-process (never logged or returned to a client)."""
+    r = db.one("SELECT value_enc FROM cred_secure WHERE submission_id = ? AND path = ?", (sub_id, path))
+    return dec(r["value_enc"]) if r else None
 
 
 def _flatten(v: Any, p: str = "") -> dict[str, str]:
@@ -835,12 +899,39 @@ async def submit(request: Request, token: str, background: BackgroundTasks):
     db.execute("UPDATE cred_submissions SET status = 'submitted', submitted_at = ?, first_submitted_at = COALESCE(first_submitted_at, ?), "
                "updated_at = ?, completeness_pct = 100, snapshot_json = ? WHERE id = ?", (t, t, t, json.dumps(a), row["id"]))
     audit(row["id"], "customer", "resubmitted" if resubmit else "submitted", f"edit {row['edit_count']}: {nchg} change(s)" if resubmit else "")
-    n = regenerate_tasks(row["id"], "system")
-    background.add_task(run_npi_checks_sync, row["id"])
+    it = intake.by_host(row["id"])
+    n = 0
+    if not it or intake.cred_sold(it):
+        n = regenerate_tasks(row["id"], "system")
+        background.add_task(run_npi_checks_sync, row["id"])
+    if it:
+        n += intake_submit(it, background)
     out = public_state(_row(row["id"]), request)
     out["tasks_generated"] = n
     out["changes_recorded"] = nchg
     return out
+
+
+def intake_submit(it: dict, background: BackgroundTasks | None = None) -> int:
+    """Marks the deal's RCM record submitted (tasks from the merged answers), the phases data-complete and identity verified."""
+    n = 0
+    if it.get("rcm_submission_id"):
+        R = intake._rcm()
+        r = R.db.one("SELECT * FROM rcm_submissions WHERE id = ?", (it["rcm_submission_id"],))
+        if r and r["status"] in ("draft", "editing"):
+            t = iso(now())
+            R.db.execute("UPDATE rcm_submissions SET status = 'submitted', submitted_at = COALESCE(submitted_at, ?), updated_at = ?, "
+                         "completeness_pct = 100 WHERE id = ?", (t, t, r["id"]))
+            R.audit(r["id"], "customer", "submitted", "via unified intake")
+            n += R.regenerate_tasks(r["id"], "system")
+            if background is not None:
+                background.add_task(R.run_npi_checks_sync, r["id"])
+    a, _ = load_answers(it["host_submission_id"])
+    intake.save_identity(it, a, verified=True)
+    db.execute("UPDATE intake_deals SET identity_verified_at = COALESCE(identity_verified_at, ?) WHERE id = ?", (iso(now()), it["id"]))
+    intake.mark_submitted(it)
+    audit(it["host_submission_id"], "customer", "intake_submitted", "products: " + ",".join(intake.products(it)))
+    return n
 
 
 @app.post("/api/f/{token}/edit")
@@ -854,6 +945,13 @@ def start_edit(request: Request, token: str):
     db.execute("UPDATE cred_submissions SET status = 'editing', edit_count = edit_count + 1, expires_at = ?, updated_at = ? WHERE id = ?",
                (iso(t + dt.timedelta(days=LINK_DAYS)), iso(t), row["id"]))
     audit(row["id"], "customer", "edit_started", f"edit {row['edit_count'] + 1}")
+    it = intake.by_host(row["id"])
+    if it:
+        db.execute("UPDATE intake_deals SET status = 'editing', updated_at = ? WHERE id = ?", (iso(t), it["id"]))
+        if it.get("rcm_submission_id"):
+            R = intake._rcm()
+            R.db.execute("UPDATE rcm_submissions SET status = 'draft', updated_at = ? WHERE id = ? AND status = 'submitted'",
+                         (iso(t), it["rcm_submission_id"]))
     return public_state(_row(row["id"]), request)
 
 
@@ -1083,6 +1181,8 @@ def payer_rows(sub_id: int) -> list[dict]:
 def regenerate_tasks(sub_id: int, actor: str) -> int:
     """(Re)builds the task list and enrollment matrix; keeps status, named owner and notes edits by task_code / cell."""
     a, r = load_answers(sub_id)
+    if r.get("cred_sold") == "0":     # unified-intake host of a deal without Credentialing: no credentialing tasks
+        return 0
     received = dt.datetime.fromisoformat(r["first_submitted_at"] or r["submitted_at"]).astimezone(PT).date() \
         if (r["first_submitted_at"] or r["submitted_at"]) else today_local()
     T, meta, plan = taskgen.generate(a, payer_rows(sub_id), scope_of(r), received, upload_counts(sub_id), npi_summary(sub_id))
@@ -1254,7 +1354,44 @@ def summary_row(r: dict, request: Request) -> dict:
             "created_at": r["created_at"], "updated_at": r["updated_at"], "submitted_at": r["submitted_at"],
             "tasks_total": len(tk), "tasks_done": sum(1 for t in tk if t["status"] in ("Complete", "N/A")),
             "enrollments_total": len(en), "enrollments_approved": sum(1 for e in en if e["status"] == "Approved"),
-            "customer_link": link, "link": f"{base_url(request)}/f/{r['token']}"}
+            "customer_link": link, "link": f"{base_url(request)}/f/{r['token']}", **_intake_summary(r, request)}
+
+
+def _intake_summary(r: dict, request: Request) -> dict:
+    it = intake.by_host(r["id"])
+    if not it:
+        return {"intake": None}
+    return {"link": intake_link(request, r["token"]),
+            "intake": {"id": it["id"], "products": intake.products(it), "status": it["status"], "rcm_submission_id": it["rcm_submission_id"],
+                       "cred_sold": intake.cred_sold(it), "deal_id": it["deal_id"]}}
+
+
+def intake_admin(sub_id: int) -> dict | None:
+    """Deal & phases view for the admin and the submission export (no tokens, sensitive values never included)."""
+    it = intake.by_host(sub_id)
+    if not it:
+        return None
+    rd = None
+    if it.get("rcm_submission_id"):
+        R = intake._rcm()
+        rr = R.db.one("SELECT id, status, completeness_pct, go_live_date, submitted_at, tin_last4 FROM rcm_submissions WHERE id = ?",
+                      (it["rcm_submission_id"],))
+        if rr:
+            rd = {"id": rr["id"], "status": rr["status"], "completeness_pct": rr["completeness_pct"], "go_live_date": rr["go_live_date"],
+                  "submitted_at": rr["submitted_at"], "tin_on_file": bool(rr["tin_last4"]),
+                  "answers": intake.rcm_part_from(intake.rcm_answers(it)),
+                  "tasks": R.db.all("SELECT task_code, title, status, due_date FROM rcm_tasks WHERE submission_id = ? ORDER BY sort", (rr["id"],))}
+    try:
+        mig = json.loads(it.get("migrated_from") or "null")
+    except ValueError:
+        mig = None
+    return {"id": it["id"], "deal_id": it["deal_id"], "hubspot_deal_id": it["hubspot_deal_id"], "customer_id": it["customer_id"],
+            "products": intake.products(it), "products_phrase": intake.products_phrase(intake.products(it)), "status": it["status"],
+            "identity_verified_at": it["identity_verified_at"], "submitted_at": it["submitted_at"], "is_test": bool(it["is_test"]),
+            "phases": db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
+                             (it["id"],)),
+            "sections": intake.sections_public(it), "consulting": intake.consulting_answers(it) if it["sold_consulting"] else None,
+            "rcm": rd, "migrated_from": mig}
 
 
 @app.get("/api/admin/submissions")
@@ -1293,6 +1430,7 @@ def bundle(sub_id: int, request: Request | None = None) -> dict:
             "matched_records": matched_records_for(sub_id), "matched_locations": matched_locations_for(sub_id),
             "billing": billing_admin(sub_id),
             "link": db.one("SELECT * FROM cred_customer_links WHERE submission_id = ?", (sub_id,)),
+            "intake": intake_admin(sub_id),
             "audit": db.all("SELECT at, actor, action, detail FROM cred_audit WHERE submission_id = ? ORDER BY id DESC LIMIT 80", (sub_id,))}
 
 
@@ -1571,6 +1709,12 @@ def admin_delete(request: Request, sub_id: int, confirm: str = ""):
         raise HTTPException(400, "Pass confirm=DELETE.")
     with db.tx() as conn:
         conn.execute("DELETE FROM cred_provisions WHERE submission_id = ?", (sub_id,))
+        for it in conn.execute("SELECT id FROM intake_deals WHERE host_submission_id = ?", (sub_id,)).fetchall():
+            conn.execute("DELETE FROM intake_phases WHERE intake_id = ?", (it["id"],))
+            conn.execute("DELETE FROM intake_legacy_links WHERE intake_id = ?", (it["id"],))
+            conn.execute("DELETE FROM intake_migrations WHERE intake_id = ?", (it["id"],))
+            conn.execute("DELETE FROM intake_deals WHERE id = ?", (it["id"],))
+        conn.execute("UPDATE customer_identity SET source_submission_id = NULL WHERE source_submission_id = ?", (sub_id,))
         conn.execute("DELETE FROM cred_submissions WHERE id = ?", (sub_id,))
     audit(sub_id, "admin", "deleted")
     return {"ok": True}
@@ -1695,8 +1839,8 @@ def sync_linked(request: Request):
     out = []
     for sid in sorted(set(links) | set(provs)):
         r = _row(sid)
-        if not r or r["status"] == "cancelled":
-            continue
+        if not r or r["status"] == "cancelled" or r.get("cred_sold") == "0":
+            continue      # cred_sold '0' = unified-intake host of a deal without Credentialing (no credentialing project)
         out.append(_feed_row(r, links.get(sid), provs.get(sid)))
     db.execute("INSERT INTO cred_meta (key, value) VALUES ('last_sync_pull', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (iso(now()),))
     return {"generated_at": iso(now()), "submissions": out}
@@ -1736,17 +1880,12 @@ def _provision_payload(request: Request, sub: dict, deal_id: int, existing: bool
             "customer_id": cid, "project_id": pid, "status": sub["status"]}
 
 
-@app.post("/api/sync/provision")
-async def sync_provision(request: Request):
+def provision_core(request: Request, b: dict) -> dict:
     """Create (or return) a draft Credentialing Kickoff form for a Closed/Won deal that purchased Credentialing. Idempotent on deal_id.
     Prefills practice and contact. Never logs field values or the private token."""
-    require_sync(request)
-    b = await _json(request)
     deal_id = b.get("deal_id")
     if not isinstance(deal_id, int):
         raise HTTPException(400, "deal_id required")
-    if "credentialing_sold" in b and b.get("credentialing_sold") not in (1, True, "1", "yes", "Yes"):
-        raise HTTPException(400, "Credentialing Kickoff links are only created when the Deal purchased Credentialing.")
     cid = b.get("customer_id") if isinstance(b.get("customer_id"), int) else None
     project_id = b.get("project_id") if isinstance(b.get("project_id"), int) else None
     hs_id = str(b.get("hubspot_deal_id") or "").strip()
@@ -1806,6 +1945,364 @@ async def sync_provision(request: Request):
     audit(sub["id"], "sync", "provisioned", f"deal {deal_id}" + (f" ({source})" if source != "closed_won" else ""))
     return _provision_payload(request, _row(sub["id"]), deal_id, False, cid, project_id)
 
+
+@app.post("/api/sync/provision")
+async def sync_provision(request: Request):
+    """Closed/Won provisioner entry point (unchanged contract). New deals get the unified intake; the returned link is the
+    single unified link when the deal has one."""
+    require_sync(request)
+    b = await _json(request)
+    if "credentialing_sold" in b and b.get("credentialing_sold") not in (1, True, "1", "yes", "Yes"):
+        raise HTTPException(400, "Credentialing Kickoff links are only created when the Deal purchased Credentialing.")
+    out = provision_core(request, b)
+    it = intake_ensure(request, b, cred_sub_id=out["id"], create=(not out["existing"] or bool(b.get("intake"))) and b.get("unified") is not False)
+    return _with_intake(request, out, it)
+
+
+
+# --------------------------------------------------------------------------- unified intake provisioning (one link per deal)
+def _products_from(b: dict) -> set[str]:
+    out: set[str] = set()
+    for p in b.get("products") or []:
+        p = str(p).strip().lower()
+        p = {"billing": "rcm", "rcm onboarding": "rcm", "cred": "credentialing"}.get(p, p)
+        if p in intake.PHASES:
+            out.add(p)
+    yes = lambda v: v in (1, True, "1") or str(v or "").strip().lower() in ("yes", "y", "true")
+    if yes(b.get("credentialing_sold")):
+        out.add("credentialing")
+    if yes(b.get("rcm_also_sold")) or yes(b.get("rcm_sold")) or yes(b.get("rcm_purchased")):
+        out.add("rcm")
+    if yes(b.get("consulting_sold")):
+        out.add("consulting")
+    return out
+
+
+def _with_intake(request: Request, out: dict, it: dict | None) -> dict:
+    if it:
+        host = _row(it["host_submission_id"])
+        out = dict(out, link=intake_link(request, host["token"]), intake_id=it["id"], unified=True,
+                   products=intake.products(it), host_submission_id=it["host_submission_id"], rcm_submission_id=it.get("rcm_submission_id"))
+    return out
+
+
+def merge_rcm_into_host(it: dict) -> dict:
+    """Moves RCM-form answers into the unified record where the unified record is blank (nothing is overwritten or lost).
+    Returns {"filled": n, "conflicts": [paths]} (paths only, never values)."""
+    if not it.get("rcm_submission_id"):
+        return {"filled": 0, "conflicts": []}
+    R = intake._rcm()
+    ra = intake.rcm_answers(it)
+    if not ra:
+        return {"filled": 0, "conflicts": []}
+    a, r = load_answers(it["host_submission_id"])
+    filled, conflicts = 0, []
+
+    def put(sec: str, key: str, val: Any, path: str) -> None:
+        nonlocal filled
+        v = str(val or "").strip()
+        if not v:
+            return
+        cur = str((a.setdefault(sec, {}) or {}).get(key) or "").strip()
+        if not cur:
+            a[sec][key] = v
+            filled += 1
+        elif cur.lower() != v.lower():
+            conflicts.append(path)
+
+    g = ra.get("group") or {}
+    put("business", "legal_name", g.get("legal_name"), "business.legal_name")
+    put("business", "specialty", g.get("specialty"), "business.specialty")
+    t2 = str(g.get("type2_npi") or "").strip()
+    if t2 and not is_na(t2):
+        if not a["business"].get("npi_status"):
+            a["business"]["npi_status"] = "have"
+        put("business", "type2_npi", t2, "business.type2_npi")
+    put("business", "ehr", (ra.get("systems") or {}).get("pm_emr"), "business.ehr")
+    lc = {"1": "1", "2": "2", "3": "3", "4+": "4"}.get(g.get("location_count") or "")
+    if lc and not a["practice"].get("location_count"):
+        a["practice"]["location_count"] = lc
+        filled += 1
+    locs = a.get("locations") or []
+    for i, rl in enumerate(ra.get("locations") or []):
+        if not isinstance(rl, dict):
+            continue
+        while len(locs) <= i:
+            locs.append({})
+        hl = locs[i]
+        for k in ("street1", "street2", "city", "state", "zip", "county", "group_npi"):
+            v = str(rl.get(k) or "").strip()
+            if v and not str(hl.get(k) or "").strip():
+                hl[k] = v
+                filled += 1
+            elif v and str(hl.get(k) or "").strip().lower() != v.lower():
+                conflicts.append(f"locations.{i}.{k}")
+    a["locations"] = locs
+    bc = a.get("billing_contacts") or {}
+    for role in ("primary", "secondary"):
+        src = (ra.get("contacts") or {}).get(role) or {}
+        dst = bc.setdefault(role, {})
+        for k in ("first", "last", "email", "phone"):
+            if str(src.get(k) or "").strip() and not str(dst.get(k) or "").strip():
+                dst[k] = src[k]
+                filled += 1
+    a["billing_contacts"] = bc
+    pv = a.get("providers") or {}
+    rows = pv.get("list") or []
+    for rp in ((ra.get("providers") or {}).get("list") or []):
+        if not isinstance(rp, dict) or not any(str(rp.get(k) or "").strip() for k in ("name", "npi", "ptan")):
+            continue
+        npi = re.sub(r"\D", "", str(rp.get("npi") or ""))
+        hit = next((x for x in rows if npi and re.sub(r"\D", "", str(x.get("npi") or "")) == npi), None)
+        if hit is None:
+            nm = str(rp.get("name") or "").strip()
+            hit = next((x for x in rows if nm and f"{x.get('first') or ''} {x.get('last') or ''}".strip().lower() == nm.lower()), None)
+        if hit is None:
+            if len(rows) >= MAX_PROVIDERS:
+                conflicts.append("providers.list (roster full)")
+                continue
+            first, _, last = str(rp.get("name") or "").strip().partition(" ")
+            hit = {"uid": secrets.token_hex(5), "first": first, "last": last}
+            rows.append(hit)
+            filled += 1
+        for hk, rk in (("npi", "npi"), ("medicare_ptan", "ptan")):
+            if str(rp.get(rk) or "").strip() and not str(hit.get(hk) or "").strip():
+                hit[hk] = rp[rk]
+                filled += 1
+    pv["list"] = rows
+    a["providers"] = pv
+    save_answers_db(_row(it["host_submission_id"]), a, None)
+    # TIN: copy the encrypted RCM value into the unified record when it has none (decrypted only in memory)
+    if "business.tin" not in secure_map(it["host_submission_id"]):
+        rr = R.db.one("SELECT tin_enc FROM rcm_submissions WHERE id = ?", (it["rcm_submission_id"],))
+        plain = R.dec(rr["tin_enc"]) if rr and rr["tin_enc"] else None
+        if plain:
+            save_secure(_row(it["host_submission_id"]), {"business.tin": plain}, today_local())
+            if not a["situation"].get("ein_registered"):
+                db.execute("UPDATE cred_submissions SET ein_registered = 'Y' WHERE id = ?", (it["host_submission_id"],))
+            filled += 1
+    # RCM uploads stay in the RCM tables; counted together with the unified record's uploads
+    return {"filled": filled, "conflicts": conflicts}
+
+
+def seed_from_identity(it: dict) -> int:
+    """Prefills a new deal's identity from the customer's verified identity (collected once, reused). Blank fields only."""
+    ci = intake.identity_for_key(it.get("customer_key") or "")
+    if not ci or ci.get("source_submission_id") == it["host_submission_id"]:
+        return 0
+    a, _ = load_answers(it["host_submission_id"])
+    n = 0
+    for sec, vals in (ci["identity"] or {}).items():
+        if isinstance(vals, dict) and sec in intake.IDENTITY_KEYS:
+            dst = a.setdefault(sec, {})
+            for k, v in vals.items():
+                if v not in (None, "") and not dst.get(k):
+                    dst[k] = v
+                    n += 1
+    if not any(str(l.get("street1") or "").strip() for l in a.get("locations") or []) and ci["identity"].get("locations"):
+        a["locations"] = ci["identity"]["locations"]
+        n += 1
+    ow = a.get("owners") or {}
+    if not ow.get("list") and (ci["identity"].get("owners") or {}).get("list"):
+        a["owners"] = ci["identity"]["owners"]
+        n += 1
+    if n:
+        save_answers_db(_row(it["host_submission_id"]), a, None)
+    src = ci.get("source_submission_id")
+    if src and src != it["host_submission_id"] and "business.tin" not in secure_map(it["host_submission_id"]):
+        plain = _secure_plain(src, "business.tin")
+        if plain:
+            save_secure(_row(it["host_submission_id"]), {"business.tin": plain}, today_local())
+            n += 1
+    return n
+
+
+def write_through(it: dict) -> None:
+    it = intake.by_id(it["id"])
+    if not it.get("rcm_submission_id"):
+        return
+    la, _ = load_answers(it["host_submission_id"])
+    la["rcm"] = intake.rcm_part_from(intake.rcm_answers(it))
+    tin = None if intake.rcm_tin_on_file(it) else _secure_plain(it["host_submission_id"], "business.tin")
+    intake.save_rcm(it, la, tin)
+
+
+def intake_ensure(request: Request, b: dict, *, cred_sub_id: int | None = None, rcm_sub_id: int | None = None,
+                  create: bool = True) -> dict | None:
+    """Finds or creates the deal's unified intake and makes sure every product sold has its record. Idempotent."""
+    deal_id = b.get("deal_id") if isinstance(b.get("deal_id"), int) else None
+    hs_id = str(b.get("hubspot_deal_id") or "").strip()
+    hs_id = hs_id if re.fullmatch(r"\d{3,20}", hs_id) else ""
+    prods = _products_from(b)
+    if cred_sub_id:
+        prods.add("credentialing")
+    if rcm_sub_id:
+        prods.add("rcm")
+    it = intake.find(deal_id, hs_id, host_id=cred_sub_id, rcm_id=rcm_sub_id)
+    if not it:
+        if not create:
+            return None
+        cid = b.get("customer_id") if isinstance(b.get("customer_id"), int) else None
+        host_id = cred_sub_id or _sub_for_deal(deal_id, hs_id)
+        if host_id and intake.by_host(host_id):
+            it = intake.by_host(host_id)
+        else:
+            if not host_id:
+                hb = dict(b)
+                hb.pop("project_id", None)     # the Credentialing project id only belongs to a Credentialing deal
+                if "credentialing" in prods:
+                    hb["project_id"] = b.get("project_id") if not rcm_sub_id else None
+                host_id = provision_core(request, hb)["id"]
+            practice = s(b.get("practice_name") or b.get("practice") or (_row(host_id) or {}).get("invited_practice") or "", 200)
+            it = intake.create(host_id, deal_id=deal_id, hs_id=hs_id, customer_id=cid, practice=practice, prods=prods,
+                               rcm_id=rcm_sub_id, is_test=bool(b.get("is_test")))
+            audit(host_id, "sync", "intake_created", "products: " + ",".join(intake.products(it)))
+            seed_from_identity(it)
+    it = intake.add_products(it, prods, rcm_sub_id)
+    if it.get("sold_rcm") and not it.get("rcm_submission_id"):
+        R = intake._rcm()
+        rb = {k: b.get(k) for k in ("deal_id", "hubspot_deal_id", "customer_id", "practice_name", "contact_name", "contact_email",
+                                    "contact_phone", "is_test", "source", "go_live_date", "status", "services")}
+        rb["practice_name"] = rb.get("practice_name") or it.get("practice_name") or "Practice"
+        rb["project_id"] = b.get("rcm_project_id") if isinstance(b.get("rcm_project_id"), int) else None
+        if not isinstance(rb.get("deal_id"), int):
+            rb["deal_id"] = -it["id"]        # placeholder key for intakes without a box deal id
+        rid = R.provision_core(request, {k: v for k, v in rb.items() if v is not None})["id"]
+        it = intake.add_products(it, {"rcm"}, rid)
+    if it.get("rcm_submission_id"):
+        merge_rcm_into_host(it)
+        write_through(it)
+    return intake.by_id(it["id"])
+
+
+@app.post("/api/sync/intake")
+async def sync_intake(request: Request):
+    """Pending CW / Closed/Won: create (or return) the ONE unified intake for a deal. Body: deal_id, hubspot_deal_id, products
+    [consulting|credentialing|rcm], practice_name, contact_*, customer_id, project_id (cred), rcm_project_id, prefill,
+    clarifications, recap, is_test. Returns the single unified link. Never logs field values or the private token."""
+    require_sync(request)
+    b = await _json(request)
+    if not isinstance(b.get("deal_id"), int):
+        raise HTTPException(400, "deal_id required")
+    prods = _products_from(b)
+    if not prods:
+        raise HTTPException(400, "products required (consulting, credentialing and/or rcm)")
+    existed = intake.find(b["deal_id"], str(b.get("hubspot_deal_id") or ""))
+    cred_id = None
+    if "credentialing" in prods:
+        cred_id = provision_core(request, b)["id"]
+    it = intake_ensure(request, b, cred_sub_id=cred_id)
+    host = _row(it["host_submission_id"])
+    if not cred_id:
+        upsert_clarifications(host["id"], b.get("clarifications"))
+        if isinstance(b.get("prefill"), dict):
+            a, _ = load_answers(host["id"])
+            before = json.dumps(a, sort_keys=True)
+            pre: dict = {}
+            _merge_prefill(pre, b["prefill"])
+            for sec, vals in pre.items():
+                for k, v in vals.items():
+                    if not (a.get(sec) or {}).get(k):
+                        a.setdefault(sec, {})[k] = v
+            if json.dumps(a, sort_keys=True) != before:
+                save_answers_db(host, a, None)
+        if isinstance(b.get("recap"), dict):
+            apply_recap(host["id"], {"recap": b["recap"], "publish": b.get("publish_recap"), "source": s(b.get("source"), 40)},
+                        b["deal_id"], str(b.get("hubspot_deal_id") or ""))
+    write_through(it)
+    out = {"id": host["id"], "deal_id": b["deal_id"], "existing": bool(existed), "status": host["status"]}
+    return _with_intake(request, out, intake.by_id(it["id"]))
+
+
+def _leaves(o: Any, pre: str = "") -> dict[str, str]:
+    """Non-empty leaf values of an answers dict by path (list rows by index; uid keys skipped)."""
+    out: dict[str, str] = {}
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k != "uid":
+                out.update(_leaves(v, f"{pre}.{k}" if pre else str(k)))
+    elif isinstance(o, list):
+        for i, v in enumerate(o):
+            out.update(_leaves(v, f"{pre}.{i}"))
+    elif o not in (None, "", False, "false") and str(o).strip():
+        out[pre] = str(o).strip()
+    return out
+
+
+@app.post("/api/sync/intake/migrate")
+async def sync_intake_migrate(request: Request):
+    """Folds an in-flight per-app form pair (Credentialing #cred_submission_id and/or RCM #rcm_submission_id) into ONE unified
+    intake. Blank-only merge; a full copy of both old answer sets is kept in intake_migrations; old links redirect to the new
+    one (same private token as the host record). Returns counts and conflict PATHS only (never values or tokens)."""
+    require_sync(request)
+    b = await _json(request)
+    cid = b.get("cred_submission_id") if isinstance(b.get("cred_submission_id"), int) else None
+    rid = b.get("rcm_submission_id") if isinstance(b.get("rcm_submission_id"), int) else None
+    if not cid and not rid:
+        raise HTTPException(400, "cred_submission_id or rcm_submission_id required")
+    R = intake._rcm()
+    host = _row(cid) if cid else None
+    rrow = R.db.one("SELECT * FROM rcm_submissions WHERE id = ?", (rid,)) if rid else None
+    if (cid and not host) or (rid and not rrow):
+        raise HTTPException(404, "record not found")
+    for st in ([host["status"]] if host else []) + ([rrow["status"]] if rrow else []):
+        if st in ("cancelled", "verified", "complete") and not b.get("force"):
+            raise HTTPException(409, "closed records are not migrated (they stay readable as they are)")
+    deal_id = b.get("deal_id") if isinstance(b.get("deal_id"), int) else None
+    if deal_id is None:
+        prev = intake.find(None, "", host_id=cid, rcm_id=rid)
+        pr = (prev and {"deal_id": prev["deal_id"]}) or (cid and db.one("SELECT deal_id FROM cred_provisions WHERE submission_id = ?", (cid,))) \
+            or (rid and R.db.one("SELECT deal_id FROM rcm_provisions WHERE submission_id = ?", (rid,)))
+        deal_id = pr["deal_id"] if pr else None
+    old_c = load_answers(cid)[0] if cid else {}
+    old_r = R.load_answers(rid)[0] if rid else {}
+    prior = intake.find(deal_id, "", host_id=cid, rcm_id=rid)
+    body = dict(b, deal_id=deal_id)
+    if not body.get("products"):
+        body["products"] = (["credentialing"] if cid and str((host or {}).get("cred_sold") or "1") != "0" else []) + (["rcm"] if rid else [])
+    it = intake_ensure(request, body, cred_sub_id=cid, rcm_sub_id=rid)
+    if not it.get("migrated_from"):
+        db.execute("UPDATE intake_deals SET migrated_from = ? WHERE id = ?",
+                   (json.dumps({"cred": cid, "rcm": rid, "at": iso(now()), "note": s(b.get("note"), 120)}), it["id"]))
+    it = intake.by_id(it["id"])
+    m = merge_rcm_into_host(it)
+    new_c = load_answers(it["host_submission_id"])[0]
+    new_r = intake.rcm_answers(it)
+    lc, lr = _leaves(old_c), _leaves(old_r)
+    nl = {**{f"cred:{k}": v for k, v in _leaves(new_c).items()}, **{f"rcm:{k}": v for k, v in _leaves(new_r).items()}}
+    vals = {v.lower() for v in nl.values()}
+    in_place = sum(1 for k, v in lc.items() if nl.get(f"cred:{k}") == v) + sum(1 for k, v in lr.items() if nl.get(f"rcm:{k}") == v)
+    moved = [k for k, v in list(lc.items()) + list(lr.items()) if v.lower() in vals] 
+    total = len(lc) + len(lr)
+    archived_only = [("cred:" + k) for k, v in lc.items() if v.lower() not in vals] + [("rcm:" + k) for k, v in lr.items() if v.lower() not in vals]
+    report = {"intake_id": it["id"], "host_submission_id": it["host_submission_id"], "rcm_submission_id": it.get("rcm_submission_id"),
+              "products": intake.products(it), "old_answers": {"cred": len(lc), "rcm": len(lr), "total": total},
+              "new_answers": len(nl), "preserved_same_path": in_place, "preserved_value_present": len(moved),
+              "archived_only_paths": archived_only, "conflict_paths": m.get("conflicts", []), "existing": bool(prior)}
+    if not prior or b.get("snapshot_again"):
+        db.execute("INSERT INTO intake_migrations (intake_id, cred_submission_id, rcm_submission_id, cred_answers_json, rcm_answers_json, "
+                   "conflicts_json, report_json, migrated_at) VALUES (?,?,?,?,?,?,?,?)",
+                   (it["id"], cid, rid, json.dumps(old_c), json.dumps(old_r), json.dumps(m.get("conflicts", [])),
+                    json.dumps({k: v for k, v in report.items() if k != "archived_only_paths"}), iso(now())))
+    audit(it["host_submission_id"], "sync", "intake_migrated", f"cred {cid or '-'} + rcm {rid or '-'}: {total} answers")
+    return _with_intake(request, report, it)
+
+
+@app.get("/api/sync/intakes")
+def sync_intakes(request: Request):
+    """Feed for the box: every unified intake with its phases (no answers, no tokens)."""
+    require_sync(request)
+    out = []
+    for it in db.all("SELECT * FROM intake_deals ORDER BY id"):
+        host = _row(it["host_submission_id"]) or {}
+        out.append({"intake_id": it["id"], "deal_id": it["deal_id"], "hubspot_deal_id": it["hubspot_deal_id"],
+                     "customer_id": it["customer_id"], "practice_name": it["practice_name"], "products": intake.products(it),
+                     "status": host.get("status"), "intake_status": it["status"], "completeness_pct": host.get("completeness_pct"),
+                     "host_submission_id": it["host_submission_id"], "rcm_submission_id": it["rcm_submission_id"],
+                     "is_test": bool(it["is_test"]), "identity_verified_at": it["identity_verified_at"], "submitted_at": it["submitted_at"],
+                     "phases": db.all("SELECT phase, seq, status, data_complete_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
+                                      (it["id"],))})
+    return {"generated_at": iso(now()), "intakes": out}
 
 # Prefill (Pending CW onboarding): only these verified, non-sensitive public fields may be set by the box.
 PREFILL_ALLOWED = {

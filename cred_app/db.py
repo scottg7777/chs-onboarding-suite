@@ -297,7 +297,9 @@ def tx() -> Iterator[sqlite3.Connection]:
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "cred_submissions": ["matched_records_selected", "practice_locations_selected", "practice_locations_other"],
+    "cred_submissions": ["matched_records_selected", "practice_locations_selected", "practice_locations_other",
+                         "cred_sold", "billing_contacts_json"],   # unified intake: cred_sold '0' = host of a deal without Credentialing
+    "cred_locations": ["group_npi"],
     "cred_clarifications": ["records_json", "locations_json"],
     # Jotform "Provider Questionnaire - Onboarding" parity (provider home street is encrypted in cred_secure)
     "cred_providers": ["gender", "birth_city", "birth_state", "birth_country", "home_city", "home_state", "home_zip",
@@ -309,6 +311,8 @@ EXTRA_COLS = {
 def init() -> None:
     with tx() as c:
         c.executescript(re.sub(r"--[^\n]*", "", SCHEMA))
+        from .intake import SCHEMA as INTAKE_SCHEMA
+        c.executescript(re.sub(r"--[^\n]*", "", INTAKE_SCHEMA))
         for t, cols in EXTRA_COLS.items():
             have = {r[1] for r in c.execute(f"PRAGMA table_info({t})").fetchall()}
             for col in cols:

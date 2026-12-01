@@ -337,7 +337,53 @@ def submission_xlsx(b: dict) -> bytes:
     _tasks_sheet(wb.create_sheet("Cred Tasks"), b)
     _info_sheet(wb.create_sheet("Info still needed"), b)
     _enroll_sheet(wb.create_sheet("Enrollment matrix"), b)
+    if b.get("intake"):
+        _intake_sheets(wb, b)
     return _save(wb)
+
+
+def _intake_sheets(wb, b: dict) -> None:
+    """Unified intake: the deal's single managed project (phases in order), the RCM-only answers and consulting answers."""
+    it = b["intake"]
+    ws = wb.create_sheet("Deal & phases", 0)
+    _title(ws, f"Onboarding project - {_practice(b['row'])}", "One intake and one managed project per deal. Identity is collected once and shared.")
+    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 38, 80
+    n = _kv(ws, 4, [("Products sold (phase order)", ", ".join(p.title() if p != "rcm" else "RCM" for p in it["products"])),
+                    ("Deal id", it["deal_id"] or ""), ("HubSpot deal id", it["hubspot_deal_id"] or ""), ("Intake status", it["status"]),
+                    ("Identity verified", it["identity_verified_at"] or ""), ("Submitted", it["submitted_at"] or ""),
+                    ("Built from older forms", ", ".join(f"{k} #{v}" for k, v in (it.get("migrated_from") or {}).items() if k in ("cred", "rcm")))])
+    _header(ws, n + 1, ["#", "Phase", "Status", "Data complete"], [6, 30, 20, 24])
+    _rows(ws, n + 2, [[p["seq"], p["phase"].title() if p["phase"] != "rcm" else "RCM (billing)", p["status"], p["data_complete_at"] or ""]
+                      for p in it["phases"]])
+    r = it.get("rcm")
+    if r:
+        rs = wb.create_sheet("RCM")
+        _title(rs, "RCM (billing) answers", "Identity, locations, TIN, billing contacts and providers come from the shared sections.")
+        rs.column_dimensions["A"].width, rs.column_dimensions["B"].width = 38, 80
+        a = r["answers"]
+        g, sy, bi, py = a.get("group", {}), a.get("systems", {}), a.get("billing", {}), a.get("payers", {})
+        bc = (b["answers"].get("billing_contacts") or {})
+        who = lambda c: " ".join(x for x in (c.get("first"), c.get("last")) if x) + (f" | {c.get('email')} | {c.get('phone')}" if c.get("email") else "")
+        m = _kv(rs, 4, [("RCM record status", r["status"]), ("Go-live date", g.get("go_live_date") or ""),
+                        ("Group type", g.get("group_type") or "(from Credentialing)"), ("Treats Medicare", g.get("treats_medicare") or ""),
+                        ("Bills under", g.get("billing_npi_mode") or ""), ("Facility charges", g.get("bills_facility_charges") or ""),
+                        ("Medicare group PTAN", g.get("medicare_group_ptan") or ""),
+                        ("Primary billing contact", who(bc.get("primary") or {})), ("Secondary billing contact", who(bc.get("secondary") or {})),
+                        ("EHR / PM access", sy.get("pm_emr_access") or ""), ("Payer portal access", sy.get("payer_portal_access") or ""),
+                        ("Clearinghouse", sy.get("clearinghouse_name") or sy.get("uses_clearinghouse") or ""),
+                        ("Procedures billed", bi.get("procedure_summary") or ""), ("Claims timing", bi.get("claims_timing_other") or bi.get("claims_timing") or ""),
+                        ("Objectives", "; ".join(x for x in (bi.get("objectives") or []) if x)),
+                        ("In network today", py.get("in_network_text") or ""), ("Fee schedules", py.get("fee_schedules") or ""),
+                        ("TIN on the RCM record", "Yes (encrypted)" if r["tin_on_file"] else "No")])
+        _header(rs, m + 1, ["Task", "Title", "Status", "Due"], [12, 60, 16, 14])
+        _rows(rs, m + 2, [[x["task_code"], x["title"], x["status"], _d(x["due_date"])] for x in r["tasks"]], dates=(4,))
+    c = it.get("consulting")
+    if c is not None:
+        cs = wb.create_sheet("Consulting")
+        _title(cs, "Consulting answers")
+        cs.column_dimensions["A"].width, cs.column_dimensions["B"].width = 38, 80
+        _kv(cs, 4, [("Focus", c.get("focus") or ""), ("Great outcome", c.get("goals") or ""), ("Challenges", c.get("challenges") or ""),
+                    ("Timeline", c.get("timeline") or ""), ("Stakeholders", c.get("stakeholders") or ""), ("Notes", c.get("notes") or "")])
 
 
 FLAT_COLS = ["id", "status", "source", "is_test", "customer_id", "legal_name", "tin_masked", "entity_type", "dba", "type2_npi", "specialty",

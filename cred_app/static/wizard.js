@@ -7,17 +7,31 @@
   const token = decodeURIComponent(location.pathname.split("/").pop());
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const STEPS = ["Welcome", "About you", "Business identity", "Owners & officials", "Practice & locations", "Insurance & banking",
+  let STEPS = ["Welcome", "About you", "Business identity", "Owners & officials", "Practice & locations", "Insurance & banking",
     "Providers", "Insurance plans (payers)", "Review & submit", "Submitted"];
   const REVIEW = 8, DONE = 9;
+  /* Unified onboarding intake (served at /intake/f/<token>): Section 1 "Customer identity & locations" once, then only the
+     products sold on the deal, in order Consulting -> Credentialing -> RCM. The server sends the ordered section list. */
+  let IM = null, PH = {};
   /* Section ids (1..7) are stable and stored as current_step; they are SHOWN easiest-first. Answers are keyed by field
      path, never by position, so reordering questions or sections never moves or loses an answer. */
-  const ORDER = [1, 4, 7, 2, 3, 5, 6];
-  const LAST = ORDER[ORDER.length - 1];
-  const rank = (s) => (s >= 1 && s <= 7 ? ORDER.indexOf(s) + 1 : s === 0 ? 0 : s);
-  const nextOf = (s) => (s === 0 ? ORDER[0] : s >= 1 && s <= 7 ? (ORDER[ORDER.indexOf(s) + 1] ?? REVIEW) : REVIEW);
-  const prevOf = (s) => (s === REVIEW ? LAST : s >= 1 && s <= 7 ? (ORDER[ORDER.indexOf(s) - 1] ?? 0) : 0);
-  const eb = (s) => `<p class="eyebrow">Section ${rank(s)} of ${ORDER.length}</p>`;
+  let ORDER = [1, 4, 7, 2, 3, 5, 6];
+  let LAST = ORDER[ORDER.length - 1];
+  const inSec = (s) => ORDER.includes(s);
+  const rank = (s) => (inSec(s) ? ORDER.indexOf(s) + 1 : s === 0 ? 0 : s);
+  const nextOf = (s) => (s === 0 ? ORDER[0] : inSec(s) ? (ORDER[ORDER.indexOf(s) + 1] ?? REVIEW) : REVIEW);
+  const prevOf = (s) => (s === REVIEW ? LAST : inSec(s) ? (ORDER[ORDER.indexOf(s) - 1] ?? 0) : 0);
+  const PHASE_NAME = { identity: "Customer identity & locations", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
+  const eb = (s) => `<p class="eyebrow">${IM ? esc(PHASE_NAME[PH[s]] || "") + " · " : ""}Section ${rank(s)} of ${ORDER.length}</p>`;
+  function setupIntake() {
+    IM = S.intake || null;
+    if (!IM) return;
+    ORDER = IM.sections.map((x) => x.id); LAST = ORDER[ORDER.length - 1];
+    STEPS = { 0: "Welcome", 8: "Review & submit", 9: "Submitted" }; PH = {};
+    IM.sections.forEach((x) => { STEPS[x.id] = x.title; PH[x.id] = x.phase; });
+  }
+  const credSold = () => !IM || IM.cred_sold, rcmSold = () => !!(IM && IM.rcm_sold);
+  let ERRSTEP = {};
   let A = {}, S = {}, L = {}, step = 0, dirty = false, saveTimer = null, shownErr = new Set(), busy = false;
   const YNS = {};              // Yes clicked on a yes/no question whose details are still blank {path: "Y"}
   let SENS = {};               // pending sensitive values {path: value}; cleared once accepted
@@ -72,6 +86,9 @@
     const keepA = A;
     S = d;
     A = replaceAnswers ? d.answers : keepA;
+    setupIntake();
+    ERRSTEP = {};
+    Object.entries(S.errors_by_step || {}).forEach(([s, ks]) => (ks || []).forEach((k) => { ERRSTEP[k] = +s; }));
     paintProgress();
     refreshErrors();
   }
@@ -222,13 +239,13 @@
   // ----------------------------------------------------------------- "here's what we heard" recap (signed Qwilr proposal)
   const longDate = KUI.longDate;
   let recapNote = null, recapTimer = null;
-  const recapPanel = () => KUI.recapPanel(S, { note: recapNote, providerLabel: "Providers to credential" });
+  const recapPanel = () => KUI.recapPanel(S, { note: recapNote, providerLabel: credSold() ? "Providers to credential" : "Providers" });
   async function saveRecap(confirmed, correction) {
     try { const d = await api("PUT", "/recap-confirm", { confirmed, correction }); S.recap = d.recap; } catch (e) { toast(e.message); }
   }
 
   // ----------------------------------------------------------------- invoice & payment section (shared component; quick-pay option)
-  const paySection = () => KUI.paySection(S, { project: "credentialing project" });
+  const paySection = () => KUI.paySection(S, { project: IM ? "onboarding project" : "credentialing project" });
   const startPay = (btn) => KUI.startPay(btn, api, toast);
 
   // ----------------------------------------------------------------- lookups (ZIP, address check, NPI search)
@@ -532,11 +549,260 @@
         ${paySection()}`;
     },
   };
+  // ----------------------------------------------------------------- unified intake views (identity once, then products sold)
+  const RCMO = {
+    group_type: [["brand_new", "Brand new group"], ["established_cred_billing", "Established group: CHS credentialing and billing"], ["established_billing_only", "Established group: CHS billing only"]],
+    YNU: [["Y", "Yes"], ["N", "No"], ["U", "Not sure"]],
+    npi_mode: [["group", "Group NPI"], ["individual", "Individual NPI"], ["both", "Both"]],
+    timing: [["daily", "Daily"], ["weekly", "Weekly"], ["other", "Other"]],
+    focus: [["startup", "Starting a new practice"], ["revenue", "Revenue & collections"], ["compliance", "Compliance & policies"], ["operations", "Operations & workflow"], ["payer_strategy", "Payer contracting strategy"], ["other", "Something else"]],
+  };
+  const locN = () => ({ "1": 1, "2": 2, "3": 3, "4": 4, "5+": 4 }[get("practice.location_count") || ""] || 0);
+  const ownN = () => +get("owners.count") || 0;
+  function ensureList(path, n, mk) { const l = get(path) || []; while (l.length < n) l.push(mk()); set(path, l); return l; }
+  const IV = {
+    0() {
+      const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
+      const ps = IM.products || [];
+      const handy = ["IRS EIN letter (CP575 or 147C)", "signed W-9"];
+      if (ps.includes("credentialing")) handy.push("lease for each location", "liability insurance certificates", "a bank letter or voided check", "for each provider: license, DEA and state CDS certificates, board certification, malpractice certificate, CV, highest-degree diploma, NPI and CAQH ID");
+      if (ps.includes("rcm")) handy.push("your billing contacts", "each provider's NPI and Medicare PTAN", "your clearinghouse name (if you use one)");
+      return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Onboarding</p><h1>Welcome${who}!</h1>
+        <p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. We ask for your practice, owner and location details once and use them for every part of your project.</p>
+        <ol class="phase-list"><li><b>Customer identity &amp; locations</b> <span class="muted">(asked once, used everywhere)</span></li>${ps.map((p) => `<li><b>${esc(PHASE_NAME[p])}</b></li>`).join("")}</ol>
+        ${recapPanel()}
+        ${clarPanel()}
+        <p>Most questions are a simple click. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>
+        <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
+        <div class="callout privacy"><b>Have these handy:</b> ${esc(handy.join(", "))}.</div>
+        <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites, your EHR, clearinghouse or your bank. When we need access, we'll ask you to grant it to Continuant Healthcare Solutions directly.</div>
+        <span class="hipaa">🛡️ SSNs, birth dates, TIN and bank numbers are encrypted · private uploads</span>`;
+    },
+    11() {
+      return `${editBanner()}${eb(11)}<h1>Practice identity</h1>
+        ${note("We ask for these once and use them for every part of your project.")}
+        ${sec("Who should we contact?")}
+        ${text("contact.name", "Your name", { ac: "name" })}
+        <div class="row-2">${text("contact.email", "Email", { type: "email", ac: "email" })}${text("contact.phone", "Phone", { type: "tel", ac: "tel", ph: "(555) 123-4567" })}</div>
+        ${sec("Your business")}
+        ${note("Payers reject applications when names don't match. Enter the legal name <b>exactly</b> as it appears on your IRS letter (CP575 / 147C).")}
+        ${text("business.legal_name", "Legal business name")}
+        ${chips("business.entity_type", "Entity type", opt("business.entity_type"), { small: true })}
+        ${chips("business.dba_yn", "Do you operate under a DBA (doing business as) name?", YN, { small: true })}
+        ${get("business.dba_yn") === "Y" ? text("business.dba_name", "DBA name") + uploadBox("dba_proof", "Proof of DBA", "Assumed-name certificate or state filing.") : ""}
+        ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}
+        ${chips("business.npi_status", "Does your group already have its own (Type 2) NPI?", [["have", "Yes"], ["need", "No, we need one"]], { small: true })}
+        ${get("business.npi_status") === "have" ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>
+          <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>` : ""}
+        <datalist id="dl-spec">${(L.specialties || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+    },
+    12() {
+      const n = ownN();
+      const list = ensureList("owners.list", n, () => ({ uid: uid() }));
+      const cards = list.slice(0, n).map((o, i) => { const p = `owners.list.${i}`;
+        return `<div class="addr"><h3>Owner ${i + 1}</h3><div class="row-3">${text(p + ".name", "Full legal name")}${text(p + ".title", "Title", { required: false })}${text(p + ".pct", "% owned", { inputmode: "decimal", max: 6 })}</div></div>`; }).join("");
+      const signerOpts = list.slice(0, n).map((o, i) => [String(i), o.name || `Owner ${i + 1}`]).concat([["other", "Someone else"]]);
+      const bc = (role, label) => `<div class="addr"><h3>${label}</h3><div class="row-2">${text(`billing_contacts.${role}.first`, "First name")}${text(`billing_contacts.${role}.last`, "Last name")}</div>
+        <div class="row-2">${text(`billing_contacts.${role}.email`, "Email", { type: "email" })}${text(`billing_contacts.${role}.phone`, "Phone", { type: "tel", ph: "(555) 123-4567" })}</div></div>`;
+      return `${editBanner()}${eb(12)}<h1>Owners & contacts</h1>
+        ${note("List every owner with 5% or more. Ownership should total 100%.")}
+        ${chips("owners.count", "How many owners (5% or more)?", opt("owners.count"), { small: true })}
+        ${cards}<div class="err" data-err="owners.total_pct"></div>
+        ${n ? chips("signer.mode", "Who can sign contracts for the practice (authorized official)?", signerOpts) : ""}
+        ${get("signer.mode") === "other" ? `<div class="row-2">${text("signer.name", "Name")}${text("signer.title", "Title")}</div><div class="row-2">${text("signer.email", "Email", { type: "email" })}${text("signer.phone", "Phone", { type: "tel" })}</div>` : ""}
+        ${sec("Office manager")}
+        ${yn("office_manager.name", "Do you have an office manager?", "Office manager name")}
+        ${isNA(get("office_manager.name")) || !get("office_manager.name") ? "" : `<div class="row-2">${text("office_manager.email", "Email", { type: "email" })}${text("office_manager.phone", "Phone", { type: "tel" })}</div>`}
+        ${rcmSold() ? sec("Billing contacts") + note("Who should our billing team work with day to day?") + bc("primary", "Primary billing contact") + bc("secondary", "Secondary billing contact") : ""}`;
+    },
+    13() {
+      const cnt = get("practice.location_count") || "", n = locN();
+      const locs = ensureList("locations", n, () => ({}));
+      const cards = locs.slice(0, n).map((l, i) => { const p = `locations.${i}`;
+        return `<div class="addr"><h3>${i ? `Location ${i + 1}` : "Primary practice location"}</h3>
+          <div class="row-3">${zipField(p + ".zip")}${text(p + ".city", "City")}${stateSel(p + ".state")}</div>
+          ${text(p + ".street1", "Street address (no PO boxes)")}${text(p + ".street2", "Suite / unit", { required: false })}
+          <div class="row-2">${text(p + ".county", "County", { hint: "Filled from the ZIP or the address check." })}${i ? text(p + ".phone", "Location phone", { type: "tel" }) : ""}</div>
+          ${verifyBtn(p)}
+          ${text(p + ".name", "Location name", { required: false })}
+          ${rcmSold() ? text(p + ".group_npi", "Group NPI billed at this location", { inputmode: "numeric", max: 10, hint: "Enter N/A if this location bills under individual NPIs." }) : ""}</div>`; }).join("");
+      return `${editBanner()}${eb(13)}<h1>Locations & addresses</h1>
+        ${chips("practice.location_count", "How many practice locations?", opt("practice.location_count"), { small: true })}
+        ${cards}
+        ${cnt === "5+" ? uploadBox("address_file", "List of all locations", "Address, county, phone" + (rcmSold() ? " and group NPI" : "") + " for each. The first four can be entered above.") : ""}
+        ${sec("Practice contact details")}
+        <div class="row-2">${text("practice.phone", "Practice phone", { type: "tel" })}${text("practice.email", "Practice email", { type: "email" })}</div>
+        ${yn("practice.fax", "Do you have a practice fax number?", "Practice fax", { type: "tel" })}
+        ${yn("practice.website", "Does the practice have a website?", "Website", { hint: "Payers list it in their directories." })}
+        ${sec("Mailing & payment addresses")}
+        ${chips("practice.mailing_same", "Is your mailing address the same as the primary location?", YN, { small: true })}
+        ${get("practice.mailing_same") === "N" ? addressBlock("practice.mailing", "Mailing address") : ""}
+        ${chips("practice.remit_mode", "Where should payers send payments and correspondence (remittance address)?", opt("practice.remit_mode"))}
+        ${get("practice.remit_mode") === "other" ? addressBlock("practice.remit", "Remittance address") : ""}`;
+    },
+    14() {
+      const ein = get("situation.ein_registered") === "Y", needTin = ein || rcmSold();
+      return `${editBanner()}${eb(14)}<h1>Tax ID & documents</h1>
+        ${chips("situation.ein_registered", "Is the business already registered with the IRS (do you have an EIN / TIN)?", YN, { small: true })}
+        ${needTin ? `${secure("business.tin", "TIN / EIN", "business.tin", { inputmode: "numeric", ph: "12-3456789", max: 12, hint: ein ? undefined : "For a sole proprietor billing under an SSN, enter that 9-digit number. Stored encrypted." })}
+          ${uploadBox("ein_letter", "IRS EIN letter (CP575 or 147C)", `The CP575 is the letter the IRS mailed when your EIN was assigned. Lost it? Call the IRS for a 147C copy (<a href="${esc(L.irs.cp575)}" target="_blank" rel="noopener">irs.gov</a>).`)}`
+          : note(`No EIN yet? We'll add a task for you to <a href="${esc(L.irs.ein_apply)}" target="_blank" rel="noopener">apply online at irs.gov</a> and upload the CP575 letter when it arrives.`)}
+        ${uploadBox("w9", "Signed and dated W-9", `Use the current IRS form (<a href="${esc(L.irs.w9)}" target="_blank" rel="noopener">download the W-9 from irs.gov</a>). The name and TIN must match your IRS letter, and the address should be your remittance address.`)}`;
+    },
+    21() {
+      return `${editBanner()}${eb(21)}<h1>Consulting goals</h1>
+        ${note("Help your consultant prepare for the first working session.")}
+        ${chips("consulting.focus", "What's the main focus of the consulting engagement?", RCMO.focus)}
+        ${text("consulting.goals", "What does a great outcome look like?", { area: true, max: 3000 })}
+        ${text("consulting.challenges", "Biggest challenges right now", { area: true, max: 3000, required: false })}
+        <div class="row-2">${text("consulting.timeline", "When would you like to see results?", { ph: "e.g. within 90 days", max: 200 })}${text("consulting.stakeholders", "Who should join the sessions?", { ph: "Names and roles", max: 1000 })}</div>
+        ${text("consulting.notes", "Anything else we should know?", { area: true, max: 3000, required: false })}`;
+    },
+    1() {
+      return `${editBanner()}${eb(1)}<h1>Your situation</h1>
+        ${note("Quick ones first: just click your answers.")}
+        ${chips("situation.medicare", "Do you want to enroll with Medicare?", YN, { small: true })}
+        ${chips("situation.medicaid", "Do you want to enroll with Medicaid?", YN, { small: true })}
+        ${chips("situation.california", "Is any practice location in California?", YN, { small: true, hint: "California Medi-Cal has extra steps; we'll plan for them." })}
+        ${chips("situation.kind", "Which best describes your practice?", opt("situation.kind"))}
+        ${get("situation.kind") === "other" ? text("situation.other", "Tell us a bit more", { area: true, max: 1000 }) : ""}`;
+    },
+    2() {
+      return `${editBanner()}${eb(2)}<h1>Credentialing details</h1>
+        ${chips("business.license", "Does your city/county/state require a business license?", opt("business.license"), { small: true })}
+        ${get("business.license") === "Y" ? `<div class="row-3">${text("business.license_number", "License number")}${stateSel("business.license_state", "State", { required: false })}${date("business.license_exp", "Expires", { required: false })}</div>${uploadBox("business_license", "Business license copy")}` : ""}
+        ${date("business.opening_date", "Practice opening date", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days." })}
+        ${yn("business.ehr", "Do you use an EHR / practice management system yet?", "Which EHR / practice management system?", { list: "dl-ehr" })}
+        ${yn("business.billing_agency", "Does someone already do your billing (in-house or a billing company)?", "Who does your billing?")}
+        <datalist id="dl-ehr">${(L.ehrs || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+    },
+    3() {
+      const n = ownN(), list = ensureList("owners.list", n, () => ({ uid: uid() }));
+      const cards = list.slice(0, n).map((o, i) => { const p = `owners.list.${i}`;
+        return `<div class="addr"><h3>${esc(o.name || `Owner ${i + 1}`)}</h3>
+          <div class="row-2">${secure(`owners.${o.uid}.dob`, "Date of birth", p + ".dob", { type: "date", max: 10, hint: "Encrypted. Only the birth year is shown back." })}${secure(`owners.${o.uid}.ssn`, "SSN", p + ".ssn", { inputmode: "numeric", ph: "123-45-6789", max: 11 })}</div>
+          <div class="row-3">${text(p + ".birth_city", "City of birth")}${text(p + ".birth_state", "State of birth", { required: false, hint: "If born in the US." })}${text(p + ".birth_country", "Country of birth")}</div>
+          ${secure(`owners.${o.uid}.home_street`, "Home street address", p + ".home_street", { max: 200, ph: "123 Main St" })}
+          <div class="row-3">${zipField(p + ".home_zip")}${text(p + ".home_city", "City")}${stateSel(p + ".home_state")}</div></div>`; }).join("");
+      return `${editBanner()}${eb(3)}<h1>Owner details</h1>
+        ${note("Medicare and Medicaid require these for every owner with 5% or more. Owners' names and percentages are in <b>Owners &amp; contacts</b>.")}
+        ${n ? cards : `<p class="muted">Add your owners in Owners &amp; contacts first.</p>`}`;
+    },
+    4() {
+      const n = locN(), locs = ensureList("locations", n, () => ({}));
+      const days = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
+      const hrs = days.map(([d, name]) => { const h = get(`practice.hours.${d}`) || {};
+        return `<div class="hrow" data-field="practice.hours.${d}"><span>${name}</span>
+          <input type="time" aria-label="${name} opens" data-path="practice.hours.${d}.open" value="${esc(h.open || "")}" ${h.closed ? "disabled" : ""}>
+          <input type="time" aria-label="${name} closes" data-path="practice.hours.${d}.close" value="${esc(h.close || "")}" ${h.closed ? "disabled" : ""}>
+          <label class="inline"><input type="checkbox" data-closed="${d}" ${h.closed ? "checked" : ""}> Closed</label>
+          <div class="err" data-err="practice.hours.${d}"></div></div>`; }).join("");
+      const cards = locs.slice(0, n).map((l, i) => { const p = `locations.${i}`;
+        return `<div class="addr"><h3>${esc([l.street1, l.city].filter(Boolean).join(", ") || (i ? `Location ${i + 1}` : "Primary practice location"))}</h3>
+          <div class="row-3">${text(p + ".landlord", "Landlord / property owner", { required: false })}${date(p + ".lease_start", "Lease start")}${date(p + ".lease_end", "Lease end", { required: false })}</div>
+          ${uploadBox("lease", "Lease or other proof of location", "A signed lease, or a utility bill / occupancy letter if you own the space.", String(i))}</div>`; }).join("");
+      return `${editBanner()}${eb(4)}<h1>Hours & proof of location</h1>
+        ${note("Addresses are in <b>Locations &amp; addresses</b>. Here we just need proof of each location and your hours.")}
+        ${n ? cards : `<p class="muted">Add your locations in Locations &amp; addresses first.</p>`}
+        ${sec("Office hours")}<div class="hours" data-field="practice.hours">${hrs}<div class="err" data-err="practice.hours"></div></div>
+        ${n > 1 ? chips("practice.hours_same_all", "Same hours at every location?", YN, { small: true }) : ""}
+        ${n > 1 && get("practice.hours_same_all") === "N" ? text("practice.hours_notes", "Hours at the other locations", { area: true, max: 1000 }) : ""}
+        ${yn("practice.patient_limits", "Do you limit which patients you see (for example ages 18+, or new patients by referral only)?", "Describe the patient limitations")}`;
+    },
+    6() {
+      if (credSold()) return views[6]();
+      const rows = get("providers.list") || [];
+      const over = String(get("rcm.providers.over_10")) === "true";
+      const cards = rows.map((r, i) => { const p = `providers.list.${i}`; if (!r.uid) r.uid = uid();
+        return `<div class="addr prov"><div class="prov-head"><h3>Provider ${i + 1}${r.first || r.last ? ": " + esc(`${r.first || ""} ${r.last || ""}`) : ""}</h3><button class="btn-link" type="button" data-delprov="${i}">Remove provider</button></div>
+          <div class="row-npi">${text(p + ".npi", "Individual NPI (Type 1)", { inputmode: "numeric", max: 10 })}<button class="btn btn-ghost btn-small" type="button" data-npi="${p}.npi" data-prov="${i}">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid(p + ".npi")}"></div>
+          <div class="row-3">${text(p + ".first", "First name")}${text(p + ".last", "Last name")}${text(p + ".medicare_ptan", "Medicare PTAN", { max: 15, hint: "Enter N/A if none." })}</div></div>`; }).join("");
+      return `${editBanner()}${eb(6)}<h1>Providers</h1>
+        ${note("List each provider we'll bill for: name, individual NPI and Medicare PTAN.")}
+        <div class="err" data-err="providers.list.0.first"></div>
+        ${over ? "" : cards}
+        ${!over && rows.length < 10 ? `<button class="btn btn-ghost" type="button" id="addlite">+ Add a provider</button>` : ""}
+        ${chips("rcm.providers.over_10", "More than 10 providers?", [["true", "Yes, I'll upload a roster"], ["false", "No"]], { small: true, required: false })}
+        ${over ? uploadBox("provider_roster", "Provider roster (name, NPI, Medicare PTAN)", `Use our <a href="/cred/static/templates/provider_roster_template.xlsx" download>roster template</a>.`) : ""}`;
+    },
+    31() {
+      const cs = credSold();
+      return `${editBanner()}${eb(31)}<h1>Billing setup</h1>
+        ${cs ? "" : chips("rcm.group.group_type", "Which best describes your group?", RCMO.group_type)}
+        ${cs ? "" : chips("rcm.group.pps_credentialing", "Is Continuant Healthcare Solutions doing your credentialing?", YN, { small: true })}
+        ${date("rcm.group.go_live_date", "Billing go-live date", { hint: "At least 10 business days from when you submit." })}
+        ${chips("rcm.group.treats_medicare", "Do you treat Medicare patients?", YN, { small: true })}
+        ${chips("rcm.group.billing_npi_mode", "Do you bill under the group NPI, individual NPIs, or both?", RCMO.npi_mode, { small: true })}
+        ${chips("rcm.group.bills_facility_charges", "Do you bill facility charges?", RCMO.YNU, { small: true })}
+        ${text("rcm.group.medicare_group_ptan", "Medicare group PTAN", { max: 15, hint: "Enter N/A if the group doesn't have one yet." })}`;
+    },
+    32() {
+      const ch = get("rcm.systems.uses_clearinghouse") === "Y";
+      return `${editBanner()}${eb(32)}<h1>Systems access</h1>
+        ${credSold() ? "" : text("business.ehr", "Which EHR / practice management system do you use?", { list: "dl-ehr" })}
+        ${chips("rcm.systems.pm_emr_access", "Will you give our billing team user access to your EHR / PM system?", YN, { small: true })}
+        ${chips("rcm.systems.payer_portal_access", "Will you give us access to your payer portals?", YN, { small: true })}
+        ${chips("rcm.systems.uses_clearinghouse", "Do you use a clearinghouse?", YN, { small: true })}
+        ${ch ? text("rcm.systems.clearinghouse_name", "Clearinghouse name") + chips("rcm.systems.clearinghouse_access", "Will you give us clearinghouse access?", YN, { small: true }) : ""}
+        ${ch && get("rcm.systems.clearinghouse_access") === "Y" ? text("rcm.systems.clearinghouse_login_holder", "Who holds the clearinghouse login?", { hint: "Just the person's name or role. Please don't send passwords." }) : ""}
+        <datalist id="dl-ehr">${(L.ehrs || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+    },
+    33() {
+      return `${editBanner()}${eb(33)}<h1>Billing processes</h1>
+        ${text("rcm.billing.procedure_summary", "Briefly describe the services and procedures you bill", { area: true, max: 3000 })}
+        ${chips("rcm.billing.billing_rules_engine", "Does your system have a billing rules engine?", YN, { small: true })}
+        ${chips("rcm.billing.coding_rules_engine", "Does your system have a coding rules engine?", YN, { small: true })}
+        ${chips("rcm.billing.claims_timing", "How often are claims submitted?", RCMO.timing, { small: true })}
+        ${get("rcm.billing.claims_timing") === "other" ? text("rcm.billing.claims_timing_other", "Describe your claims timing") : ""}
+        ${sec("Your top 3 objectives for billing")}
+        ${[0, 1, 2].map((i) => text(`rcm.billing.objectives.${i}`, `Objective ${i + 1}`, { max: 300 })).join("")}`;
+    },
+    34() {
+      return `${editBanner()}${eb(34)}<h1>Payers for billing</h1>
+        ${text("rcm.payers.in_network_text", "Which insurance plans are you in network with today?", { area: true, max: 3000, hint: credSold() ? "Include plans you're already contracted with; the plans to enroll with are in the Credentialing section." : "One per line." })}
+        ${chips("rcm.payers.fee_schedules", "Do you have your payer fee schedules?", RCMO.YNU, { small: true })}`;
+    },
+    8() {
+      const errs = S.errors || {}, n = Object.keys(errs).length, byStep = {};
+      Object.keys(errs).forEach((k) => { const s = stepOf(k); (byStep[s] = byStep[s] || []).push(errs[k]); });
+      const m = S.masks || {}, b = A.business || {}, pr = A.practice || {}, lab = (v) => (L.labels || {})[v] || v || "—";
+      const rows = {
+        11: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""}`], ["Legal name", b.legal_name], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)]],
+        12: (A.owners?.list || []).slice(0, ownN()).map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}%`]),
+        13: [["Locations", pr.location_count], ...(A.locations || []).slice(0, locN()).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
+        14: [["TIN / EIN", m["business.tin"] || "—"]],
+        21: [["Focus", (RCMO.focus.find(([v]) => v === A.consulting?.focus) || [0, "—"])[1]]],
+        6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""} · NPI ${p.npi || ""}`]),
+        7: Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)]),
+        31: [["Go-live", fmtDate(A.rcm?.group?.go_live_date)]],
+      };
+      let lastPhase = "";
+      const block = (s) => { const ph = PH[s]; const head = ph !== lastPhase ? `<h2 class="sec-title">${esc(PHASE_NAME[ph] || "")}</h2>` : ""; lastPhase = ph;
+        return `${head}<div class="review-sec"><div class="review-head"><h3>${rank(s)}. ${esc(STEPS[s])}</h3>${byStep[s] ? `<span class="pill bad">${byStep[s].length} to fix</span>` : '<span class="pill ok">Complete</span>'}<button class="btn-link" type="button" data-goto="${s}">Edit</button></div>
+        <dl class="kv">${(rows[s] || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || "—")}</dd>`).join("")}</dl>
+        ${byStep[s] ? `<div class="err-list"><ul>${byStep[s].slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}${byStep[s].length > 8 ? `<li>…and ${byStep[s].length - 8} more</li>` : ""}</ul></div>` : ""}</div>`; };
+      return `${editBanner()}<p class="eyebrow">Almost done</p><h1>Review & ${S.status === "editing" ? "resubmit" : "submit"}</h1>
+        ${n ? `<div class="err-list"><b>${n} answer${n > 1 ? "s" : ""} still need attention.</b> Use Edit to jump to each section.</div>` : `<div class="callout ok">Everything is complete. 🎉</div>`}
+        ${clarPanel()}
+        ${ORDER.map(block).join("")}
+        <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${n ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
+        <p class="mt"><span class="hipaa">🛡️ Sensitive numbers are encrypted · private uploads</span></p>
+        ${paySection()}`;
+    },
+    9() {
+      return `<div class="center"><div class="emoji">✅</div><h1>Thank you! Your onboarding form is ${S.edit_count ? "updated" : "submitted"}.</h1>
+        <p class="lead">Your Continuant Healthcare Solutions team will verify everything and start ${esc(IM.products_phrase)}. We'll contact you if anything else is needed. We will never ask you to email a password.</p>
+        <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p>
+        <div class="btn-row center-row"><button class="btn btn-ghost" type="button" id="edit">Edit my answers</button></div>
+        <p class="hint">Need to change something? Click Edit. Your changes are tracked and your team is notified when you resubmit.</p></div>
+        ${paySection()}`;
+    },
+  };
   const PREFIX = [["contact.", 1], ["situation.", 1], ["business.npi_status", 1], ["business.type2_npi", 1], ["business.", 2], ["uploads.ein_letter", 2], ["uploads.dba_proof", 2], ["uploads.business_license", 2], ["uploads.w9", 2],
     ["owners.", 3], ["signer.", 3], ["office_manager.", 3], ["practice.", 4], ["locations.", 4], ["uploads.lease", 4], ["uploads.address_file", 4],
     ["coverage.", 5], ["banking.", 5], ["uploads.clia_cert", 5], ["uploads.gl_coi", 5], ["uploads.wc_coi", 5], ["uploads.eft_doc", 5],
     ["providers.", 6], ["uploads.provider_", 6], ["payers.", 7]];
-  const stepOf = (p) => (PREFIX.find(([x]) => p.startsWith(x)) || [0, 0])[1];
+  const stepOf = (p) => (ERRSTEP[p] !== undefined ? ERRSTEP[p] : (PREFIX.find(([x]) => p.startsWith(x)) || [0, 0])[1]);
   function fmtDate(iso) { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${m}-${d}-${y}`; }
 
   async function loadPayers(states) {
@@ -550,9 +816,9 @@
   // ----------------------------------------------------------------- render / errors / navigation
   function render(keepScroll) {
     const y = window.scrollY;
-    $("#card").innerHTML = views[step]();
+    $("#card").innerHTML = ((IM && IV[step]) || views[step])();
     $("#step-name").textContent = STEPS[step];
-    $("#step-count").textContent = step >= 1 && step <= 7 ? `Section ${rank(step)} of ${ORDER.length}` : "";
+    $("#step-count").textContent = inSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
     paintProgress();
     $("#nav").classList.toggle("hidden", step === DONE);
     $("#back").style.visibility = step === 0 ? "hidden" : "visible";
@@ -574,7 +840,7 @@
     busy = true;
     try {
       dirty = true; await saveNow();
-      if (rank(to) > rank(step) && step >= 1 && step <= 7) {
+      if (rank(to) > rank(step) && inSec(step)) {
         const bad = Object.keys(S.errors || {}).filter((k) => stepOf(k) === step);
         if (bad.length && !shownErr.has(step)) {
           shownErr.add(step); refreshErrors();
@@ -584,9 +850,9 @@
           return;
         }
       }
-      step = Math.max(0, Math.min(REVIEW, to));
       const d = await api("GET", ""); absorb(d, true);
-      if (step === REVIEW) [1, 2, 3, 4, 5, 6, 7].forEach((s) => shownErr.add(s));
+      step = (to === 0 || to === REVIEW || inSec(to)) ? to : REVIEW;
+      if (step === REVIEW) ORDER.forEach((s) => shownErr.add(s));
       render();
       if (go.anchor) { const el = document.getElementById(go.anchor); go.anchor = null; if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
     } catch (e) { toast(e.message); } finally { busy = false; }
@@ -730,6 +996,7 @@
       case "next": return go(nextOf(step));
       case "back": return go(prevOf(step));
       case "gopay": go.anchor = "pay"; return go(REVIEW);
+      case "addlite": { const rows = get("providers.list") || []; if (rows.length < 10) rows.push({ uid: uid() }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }
       case "addprov": { const rows = get("providers.list") || []; if (rows.length < (L.max_providers || 15)) rows.push({ uid: uid(), licenses: [{}] }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }
       case "copy": try { await navigator.clipboard.writeText(S.resume_link); toast("Link copied"); } catch { toast("Copy the link shown above"); } return;
       case "later": {
@@ -739,7 +1006,7 @@
       }
       case "edit": {
         t.disabled = true;
-        try { const d = await api("POST", "/edit", {}); absorb(d, true); step = 1; setSave("saved", "Editing: changes save automatically"); render(); }
+        try { const d = await api("POST", "/edit", {}); absorb(d, true); step = ORDER[0]; setSave("saved", "Editing: changes save automatically"); render(); }
         catch (e) { toast(e.message); t.disabled = false; }
         return;
       }
@@ -747,7 +1014,7 @@
         t.disabled = true;
         try { dirty = true; await saveNow(); const d = await api("POST", "/submit", {}); absorb(d, true); step = DONE; setSave("saved", "Submitted"); render(); }
         catch (e) {
-          if (e.status === 422 && e.data) { S.errors = e.data.errors; [1, 2, 3, 4, 5, 6, 7].forEach((s) => shownErr.add(s)); render(true); toast(e.message); }
+          if (e.status === 422 && e.data) { S.errors = e.data.errors; S.errors_by_step = e.data.errors_by_step || S.errors_by_step; absorb(S, false); ORDER.forEach((s) => shownErr.add(s)); render(true); toast(e.message); }
           else { toast(e.message); t.disabled = false; }
         }
       }
@@ -762,7 +1029,9 @@
     try {
       [L, S] = await Promise.all([fetch("/cred/api/lists").then((r) => r.json()), api("GET", "")]);
       A = S.answers;
-      step = editable() ? Math.min(S.current_step || 0, REVIEW) : DONE;
+      absorb(S, true);
+      const cs = S.current_step || 0;
+      step = editable() ? ((cs === 0 || cs === REVIEW || inSec(cs)) ? cs : 0) : DONE;
       setSave("saved", editable() ? (S.status === "editing" ? "Editing: changes save automatically" : "Your answers save automatically") : "Submitted");
       render();
     } catch (e) { fatal(e.message); }

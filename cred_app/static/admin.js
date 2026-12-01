@@ -1,6 +1,7 @@
 /* Credentialing Kickoff admin. Sensitive values arrive only as masks; "Reveal" fetches one value at a time (audit-logged). */
 (() => {
   "use strict";
+  const prodBadges = (s) => s.intake ? ` <span class="pill ok" title="Unified onboarding intake">${s.intake.products.map((p) => p === "rcm" ? "RCM" : p[0].toUpperCase() + p.slice(1)).join(" + ")}</span>` : "";
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const md = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.slice(0, 10).split("-"); return `${m}-${d}-${y}`; };
@@ -28,7 +29,7 @@
   async function loadList() {
     const d = await api("GET", "/cred/api/admin/submissions");
     $("#list").innerHTML = d.submissions.length ? `<table class="inv"><thead><tr><th>#</th><th>Practice</th><th>Status</th><th>Completeness</th><th>Opening date</th><th>Tasks</th><th>Enrollments approved</th><th>Customer / deal</th><th>Updated</th><th></th></tr></thead><tbody>${d.submissions.map((s) => `
-      <tr><td>${s.id}</td><td><b>${esc(s.practice || "(not entered yet)")}</b>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}<br><span class="muted">${esc(s.contact)} · ${esc(s.source)}${s.edit_count ? ` · edited ${s.edit_count}×` : ""}</span></td>
+      <tr><td>${s.id}</td><td><b>${esc(s.practice || "(not entered yet)")}</b>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}${prodBadges(s)}<br><span class="muted">${esc(s.contact)} · ${esc(s.source)}${s.edit_count ? ` · edited ${s.edit_count}×` : ""}</span></td>
       <td><span class="status ${s.status}">${esc(s.status)}</span></td>
       <td><div class="meter"><span data-w="${s.completeness_pct}"></span></div>${s.completeness_pct}%</td>
       <td>${md(s.opening_date)}${s.opening_risk ? `<br><span class="pill bad">risk · all effective ${md(s.earliest_all_effective)}</span>` : ""}</td>
@@ -72,7 +73,7 @@
     const tasks = d.tasks, inf = d.info_needed;
     const open = tasks.filter((t) => !["Complete", "N/A"].includes(t.status)).length;
     const cust = tasks.filter((t) => t.owner_role === "Customer" && !["Complete", "N/A"].includes(t.status)).length;
-    let html = `<div class="toolbar"><h2 class="grow">#${s.id} · ${esc(s.practice || "(no name yet)")}</h2>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}<span class="status ${s.status}">${esc(s.status)}</span><span class="spacer"></span>
+    let html = `<div class="toolbar"><h2 class="grow">#${s.id} · ${esc(s.practice || "(no name yet)")}</h2>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}${prodBadges(s)}<span class="status ${s.status}">${esc(s.status)}</span><span class="spacer"></span>
       ${s.status === "submitted" ? '<button class="btn btn-teal btn-small" data-act="verify" type="button">Mark verified (CRED-01)</button>' : ""}
       ${["submitted", "verified"].includes(s.status) ? '<button class="btn btn-ghost btn-small" data-act="reopen" type="button">Reopen for customer edits</button><button class="btn btn-ghost btn-small" data-act="regen" type="button">Regenerate tasks</button>' : ""}
       <button class="btn btn-ghost btn-small" data-act="npi" type="button">Run NPI checks</button>
@@ -82,9 +83,19 @@
     if (s.opening_risk) html += `<div class="risk-banner">⚠️ Opening-date risk: practice opens ${md(s.opening_date)}, all enrollments expected effective ${md(s.earliest_all_effective)}. See task CRED-00.</div>`;
     html += `<div class="kpis"><div class="kpi"><b>${tasks.length}</b><span>tasks</span></div><div class="kpi"><b>${open}</b><span>open</span></div><div class="kpi"><b>${cust}</b><span>waiting on customer</span></div>
       <div class="kpi"><b>${inf.total}</b><span>info still needed</span></div><div class="kpi"><b>${s.enrollments_approved}/${s.enrollments_total}</b><span>enrollments approved</span></div><div class="kpi"><b>${md(s.earliest_all_effective)}</b><span>all effective (plan)</span></div></div>`;
-    const tabs = [["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]];
+    if (d.intake && !d.intake.products.includes("credentialing")) html += `<div class="risk-banner">This deal did not buy Credentialing. This record is the deal's unified onboarding intake (identity and ${esc(d.intake.products_phrase)}); credentialing tasks are not generated. See <b>Deal &amp; phases</b>.</div>`;
+    if (!d.intake && tab === "deal") tab = "tasks";
+    const tabs = [...(d.intake ? [["deal", "Deal & phases"]] : []), ["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]];
     html += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
-    if (tab === "tasks") {
+    if (tab === "deal" && d.intake) {
+      const it = d.intake, r = it.rcm;
+      html += `<div class="review-sec"><h3>One managed project: ${esc(it.products_phrase)}</h3>${kv([["Products (phase order)", it.products.join(" → ")], ["Deal id", it.deal_id || "—"], ["Intake status", it.status], ["Identity verified", local(it.identity_verified_at)], ["Submitted", local(it.submitted_at)], ["Built from older forms", it.migrated_from ? Object.entries(it.migrated_from).filter(([k]) => ["cred", "rcm"].includes(k)).map(([k, v]) => `${k} #${v}`).join(", ") : "—"]])}
+        <div class="tablewrap"><table class="tasks"><thead><tr><th>#</th><th>Phase</th><th>Status</th><th>Data complete</th></tr></thead><tbody>${it.phases.map((p) => `<tr><td>${p.seq}</td><td>${esc(p.phase === "rcm" ? "RCM (billing)" : p.phase[0].toUpperCase() + p.phase.slice(1))}</td><td>${esc(p.status)}</td><td>${local(p.data_complete_at)}</td></tr>`).join("")}</tbody></table></div>
+        <p class="muted">Sections shown to the customer: ${it.sections.map((x) => esc(x.title)).join(" · ")}</p></div>`;
+      if (r) html += `<div class="review-sec"><h3>RCM (billing) phase</h3>${kv([["RCM record", `#${r.id} · ${r.status} · ${r.completeness_pct}%`], ["Go-live", md(r.go_live_date)], ["TIN on RCM record", r.tin_on_file ? "Yes (encrypted)" : "No"], ["Treats Medicare", Lb(r.answers.group.treats_medicare)], ["Bills under", r.answers.group.billing_npi_mode || "—"], ["Clearinghouse", r.answers.systems.clearinghouse_name || Lb(r.answers.systems.uses_clearinghouse)], ["Objectives", (r.answers.billing.objectives || []).filter(Boolean).join("; ")], ["In network today", r.answers.payers.in_network_text]])}
+        <p class="muted">${r.tasks.length} RCM tasks · RCM admin record #${r.id} (<a href="/rcm/admin">/rcm/admin</a>) has the RCM task list.</p></div>`;
+      if (it.consulting) html += `<div class="review-sec"><h3>Consulting phase</h3>${kv([["Focus", it.consulting.focus], ["Great outcome", it.consulting.goals], ["Challenges", it.consulting.challenges], ["Timeline", it.consulting.timeline], ["Stakeholders", it.consulting.stakeholders], ["Notes", it.consulting.notes]])}</div>`;
+    } else if (tab === "tasks") {
       if (!tasks.length) html += `<p class="muted">The task list is generated when the customer submits the form.</p>`;
       else {
         let ms = "";

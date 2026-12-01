@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from cred_app import billing, lookups
@@ -179,9 +179,26 @@ def sub_by_token(request: Request, token: str) -> dict:
     if not row or row["status"] == "cancelled":
         rate_ok(request, "miss")
         raise HTTPException(404, "This link isn't valid.")
+    if request.method != "GET" and _intake_host_token(token):
+        raise HTTPException(409, "This form moved to your single onboarding link. Please reload the page.")
     if dt.datetime.fromisoformat(row["expires_at"]) < now() and row["status"] == "draft":
         raise HTTPException(410, "This link has expired. Please ask your Continuant Healthcare Solutions contact for a fresh one.")
     return row
+
+
+def _intake_host_token(token: str) -> str | None:
+    """Unified intake: this RCM form was folded into the deal's single onboarding link. Returns that link's token."""
+    if not TOKEN_RE.match(token or ""):
+        return None
+    r = db.one("SELECT id FROM rcm_submissions WHERE token = ?", (token,))
+    if not r:
+        return None
+    from cred_app import intake as I, main as C
+    it = I.by_rcm(r["id"])
+    if not it:
+        return None
+    h = C._row(it["host_submission_id"])
+    return h["token"] if h else None
 
 
 def base_url(request: Request) -> str:
@@ -401,6 +418,9 @@ def home(request: Request):
 @app.get("/f/{token}")
 def wizard_page(request: Request, token: str):
     limit(request, "page")
+    host = _intake_host_token(token)
+    if host:
+        return RedirectResponse(f"/intake/f/{host}", status_code=307)
     return _page("wizard.html")
 
 
@@ -709,7 +729,19 @@ def summary_row(r: dict, request: Request) -> dict:
             "created_at": r["created_at"], "updated_at": r["updated_at"], "submitted_at": r["submitted_at"],
             "tasks_total": len(tk), "tasks_done": sum(1 for t in tk if t["status"] in ("Complete", "N/A")),
             "gates_done": sum(1 for t in tk if t["gate_no"] and t["status"] == "Complete"),
-            "customer_link": link, "link": f"{base_url(request)}/f/{r['token']}"}
+            "customer_link": link, **_links_for(r, request)}
+
+
+def _links_for(r: dict, request: Request) -> dict:
+    """Admin links. A record folded into a unified intake shows the deal's single onboarding link (the old link redirects)."""
+    own = f"{base_url(request)}/f/{r['token']}"
+    from cred_app import intake as I, main as C
+    it = I.by_rcm(r["id"])
+    if not it:
+        return {"link": own, "form_link": own, "intake": None}
+    h = C._row(it["host_submission_id"])
+    return {"link": C.intake_link(request, h["token"]) if h else own, "form_link": own,
+            "intake": {"id": it["id"], "products": I.products(it), "host_submission_id": it["host_submission_id"], "status": it["status"]}}
 
 
 @app.get("/api/admin/submissions")
@@ -1077,12 +1109,9 @@ def _provision_payload(request: Request, sub: dict, deal_id: int, existing: bool
             "existing": existing, "customer_id": None, "project_id": None, "status": sub["status"]}
 
 
-@app.post("/api/sync/provision")
-async def sync_provision(request: Request):
+def provision_core(request: Request, b: dict) -> dict:
     """Create (or return) a draft onboarding form for a Closed/Won RCM deal. Idempotent on deal_id.
     Prefills known practice and contact fields. Never logs field values or the private token."""
-    require_sync(request)
-    b = await _json(request)
     deal_id = b.get("deal_id")
     if not isinstance(deal_id, int):
         raise HTTPException(400, "deal_id required")
@@ -1175,6 +1204,18 @@ async def sync_provision(request: Request):
     out["customer_id"] = cid
     out["project_id"] = project_id
     return out
+
+
+@app.post("/api/sync/provision")
+async def sync_provision(request: Request):
+    """Closed/Won provisioner entry point (unchanged contract). New deals get the unified intake (hosted by the Credentialing
+    Kickoff engine); the returned link is then the single unified link."""
+    require_sync(request)
+    b = await _json(request)
+    out = provision_core(request, b)
+    from cred_app import main as C
+    it = C.intake_ensure(request, b, rcm_sub_id=out["id"], create=(not out["existing"] or bool(b.get("intake"))) and b.get("unified") is not False)
+    return C._with_intake(request, out, it)
 
 
 @app.get("/api/admin/sync-status")

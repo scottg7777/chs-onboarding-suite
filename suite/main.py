@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from cred_app import main as cred_main
+from cred_app import intake as cred_intake, main as cred_main
 from rcm_app import main as rcm_main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,12 +73,36 @@ def robots() -> str:
 
 @landing.get("/f/{token}")
 def bare_link(token: str):
-    """A wizard link without its app prefix: send it to whichever app issued the token (no data is shown here)."""
+    """A wizard link without its app prefix: send it to whichever app issued the token (no data is shown here).
+    Records folded into a unified intake go to the deal's single onboarding link."""
     if rcm_main.TOKEN_RE.match(token or ""):
+        host = rcm_main._intake_host_token(token)
+        if host:
+            return RedirectResponse(f"/intake/f/{host}", status_code=302)
         if rcm_main.db.one("SELECT 1 AS x FROM rcm_submissions WHERE token = ?", (token,)):
             return RedirectResponse(f"/rcm/f/{token}", status_code=302)
-        if cred_main.db.one("SELECT 1 AS x FROM cred_submissions WHERE token = ?", (token,)):
+        r = cred_main.db.one("SELECT id FROM cred_submissions WHERE token = ?", (token,))
+        if r:
+            if cred_intake.by_host(r["id"]):
+                return RedirectResponse(f"/intake/f/{token}", status_code=302)
             return RedirectResponse(f"/cred/f/{token}", status_code=302)
+    return JSONResponse({"detail": "This link isn't valid."}, status_code=404)
+
+
+@landing.get("/intake/f/{token}")
+def intake_link(token: str):
+    """Unified onboarding intake: ONE private link per deal (identity once, then each product sold).
+    The page talks to the Credentialing Kickoff engine API (/cred/api/f/<token>)."""
+    if cred_main.TOKEN_RE.match(token or ""):
+        r = cred_main.db.one("SELECT id FROM cred_submissions WHERE token = ?", (token,))
+        if r and cred_intake.by_host(r["id"]):
+            return FileResponse(os.path.join(os.path.dirname(cred_main.__file__), "static", "intake.html"), media_type="text/html",
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"})
+        if r:
+            return RedirectResponse(f"/cred/f/{token}", status_code=302)
+        host = rcm_main._intake_host_token(token)
+        if host:
+            return RedirectResponse(f"/intake/f/{host}", status_code=302)
     return JSONResponse({"detail": "This link isn't valid."}, status_code=404)
 
 
