@@ -95,6 +95,7 @@ def today_local() -> dt.date:
 @app.on_event("startup")
 def _startup() -> None:
     db.init()
+    KB.init()
 
 
 # --------------------------------------------------------------------------- security (same approach as RCM Onboarding)
@@ -1741,121 +1742,13 @@ def admin_sync_status(request: Request):
     return {"last_sync_pull": m["value"] if m else None, "directory_count": d["n"] if d else 0, "directory_pushed_at": d["at"] if d else None}
 
 
-# --------------------------------------------------------------------------- Qwilr recap + payment schedule + Stripe
-def _jl(v: Any) -> list:
-    try:
-        x = json.loads(v or "[]")
-        return x if isinstance(x, list) else []
-    except (TypeError, ValueError):
-        return []
+# --------------------------------------------------------------------------- Qwilr recap + payment schedule + quick-pay + Stripe
+# One shared implementation for both wizards (shared/kickoff.py); tables cred_deal_recap / cred_payments / cred_billing.
+from shared import kickoff as _kick  # noqa: E402
 
-
-def _jd(v: Any) -> dict:
-    try:
-        x = json.loads(v or "{}")
-        return x if isinstance(x, dict) else {}
-    except (TypeError, ValueError):
-        return {}
-
-
-def _money(c: int | float | None) -> str:
-    return f"${(c or 0) / 100:,.2f}".replace(".00", "")
-
-
-def _strs(v: Any, n: int = 8, ln: int = 300) -> list[str]:
-    return [s(x, ln) for x in (v if isinstance(v, list) else []) if isinstance(x, (str, int, float)) and s(x, ln)][:n]
-
-
-def recap_row(sub_id: int) -> dict | None:
-    return db.one("SELECT * FROM cred_deal_recap WHERE submission_id = ?", (sub_id,))
-
-
-def payments_rows(sub_id: int) -> list[dict]:
-    today = today_local().isoformat()
-    out = []
-    for p in db.all("SELECT * FROM cred_payments WHERE submission_id = ? ORDER BY seq, id", (sub_id,)):
-        if p["status"] == "scheduled" and p["due_date"] and p["due_date"] <= today:
-            p["status"] = "due"
-        p["amount"] = _money(p["amount_cents"])
-        out.append(p)
-    return out
-
-
-def _anchor(rc: dict) -> dt.date:
-    for k in ("accepted_at", "start_date"):
-        v = (rc.get(k) or "")[:10]
-        try:
-            return dt.date.fromisoformat(v)
-        except ValueError:
-            continue
-    return today_local()
-
-
-def rebuild_schedule(sub_id: int, force: bool = False) -> dict:
-    """(Re)builds unpaid installments from the stored recap. Never touches a paid installment or an active subscription:
-    once anything is paid the schedule is locked unless an admin forces a rebuild (paid rows are kept either way)."""
-    rc = recap_row(sub_id)
-    if not rc:
-        return {"rebuilt": False, "reason": "no recap"}
-    paid = db.all("SELECT * FROM cred_payments WHERE submission_id = ? AND status IN ('paid', 'active')", (sub_id,))
-    if paid and not force:
-        return {"rebuilt": False, "reason": "locked (a payment was already made)"}
-    recap = {"one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"], "payment_terms": _jd(rc["payment_terms_json"])}
-    rows, notes = billing.build_schedule(recap, _anchor(rc), today_local())
-    t = iso(now())
-    bill = db.one("SELECT * FROM cred_billing WHERE submission_id = ?", (sub_id,)) or {}
-    with db.tx() as conn:
-        # Update unpaid rows in place (matched by kind + seq) so payment ids stay stable for any open Stripe Checkout.
-        open_rows = {(x["kind"], x["seq"]): x for x in conn.execute(
-            "SELECT * FROM cred_payments WHERE submission_id = ? AND status NOT IN ('paid', 'active')", (sub_id,)).fetchall()}
-        paid_kinds = [(p["kind"], p["amount_cents"]) for p in paid]
-        for r in rows:
-            if (r["kind"], r["amount_cents"]) in paid_kinds:
-                paid_kinds.remove((r["kind"], r["amount_cents"]))
-                continue
-            if r["kind"] == "maintenance" and bill.get("project_completed_at"):
-                r["status"], r["due_date"], r["due_label"] = "due", bill["project_completed_at"][:10], "Starts now: your project is complete"
-            ex = open_rows.pop((r["kind"], r["seq"]), None)
-            if ex:
-                conn.execute("UPDATE cred_payments SET label = ?, amount_cents = ?, due_rule = ?, due_date = ?, due_label = ?, status = ?, updated_at = ? "
-                             "WHERE id = ?", (r["label"], r["amount_cents"], r["due_rule"], r["due_date"], r["due_label"], r["status"], t, ex["id"]))
-            else:
-                conn.execute("INSERT INTO cred_payments (submission_id, seq, kind, label, amount_cents, due_rule, due_date, due_label, status, created_at, updated_at) "
-                             "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (sub_id, r["seq"], r["kind"], r["label"], r["amount_cents"], r["due_rule"], r["due_date"],
-                                                                r["due_label"], r["status"], t, t))
-        for ex in open_rows.values():
-            if ex["stripe_session_id"]:
-                conn.execute("UPDATE cred_payments SET status = 'cancelled', note = 'Removed from the Qwilr schedule', updated_at = ? WHERE id = ?", (t, ex["id"]))
-            else:
-                conn.execute("DELETE FROM cred_payments WHERE id = ?", (ex["id"],))
-        conn.execute("UPDATE cred_deal_recap SET schedule_notes_json = ? WHERE submission_id = ?", (json.dumps(notes), sub_id))
-    audit(sub_id, "system", "payment_schedule_built", f"{len(rows)} installment(s)")
-    return {"rebuilt": True, "installments": len(rows), "notes": notes}
-
-
-def recap_public(sub_id: int) -> dict | None:
-    """Customer-facing recap (only once published). No internal notes, no HubSpot data."""
-    rc = recap_row(sub_id)
-    if not rc or not rc["published"]:
-        return None
-    return {"summary": rc["summary"] or "", "goals": _jl(rc["goals_json"]), "special_notes": _jl(rc["special_notes_json"]),
-            "start_date": rc["start_date"], "provider_count": rc["provider_count"], "payer_count": rc["payer_count"], "location": rc["location"] or "",
-            "line_items": _jl(rc["line_items_json"]), "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
-            "terms": _jl(rc["terms_text_json"]), "confirmed": rc["customer_confirmed"] or "", "correction": rc["customer_correction"] or ""}
-
-
-def payments_public(sub_id: int) -> dict | None:
-    rc = recap_row(sub_id)
-    if not rc or not rc["published"]:
-        return None
-    rows = payments_rows(sub_id)
-    if not rows:
-        return None
-    keep = ("id", "seq", "kind", "label", "amount_cents", "amount", "due_date", "due_label", "status", "paid_at")
-    return {"stripe_enabled": billing.stripe_enabled(), "items": [{k: p[k] for k in keep} for p in rows],
-            "due_now_cents": sum(p["amount_cents"] for p in rows if p["status"] == "due" and p["kind"] == "one_time"),
-            "paid_cents": sum(p["amount_cents"] for p in rows if p["status"] == "paid"),
-            "project_complete": bool((db.one("SELECT project_completed_at FROM cred_billing WHERE submission_id = ?", (sub_id,)) or {}).get("project_completed_at"))}
+KB = _kick.Kickoff("cred", db, "cred_submissions", audit, now, iso, today_local,
+                   project_label="Initial credentialing project", maint_label="Monthly credentialing maintenance",
+                   maint_wait="Starts when your credentialing project is complete", product="Credentialing Kickoff")
 
 
 def _sub_for_deal(deal_id: int | None, hs_id: str) -> int | None:
@@ -1871,353 +1764,33 @@ def _sub_for_deal(deal_id: int | None, hs_id: str) -> int | None:
     return None
 
 
-def apply_recap(sub_id: int, b: dict, deal_id: int | None, hs_id: str) -> dict:
-    """Stores the Qwilr recap pushed from the box and rebuilds the unpaid schedule. Customer answers are never touched."""
-    rc = b.get("recap") if isinstance(b.get("recap"), dict) else b
-    items = []
-    for x in (rc.get("line_items") if isinstance(rc.get("line_items"), list) else [])[:30]:
-        if not isinstance(x, dict):
-            continue
-        try:
-            qty = float(x.get("qty") or 0)
-        except (TypeError, ValueError):
-            qty = 0
-        if qty <= 0:
-            continue
-        num = lambda k: (float(x[k]) if isinstance(x.get(k), (int, float)) else None)
-        items.append({"name": s(x.get("name"), 200), "qty": qty, "unit_price": num("unit_price"), "line_total": num("line_total"),
-                      "billing": "monthly" if str(x.get("billing_type") or x.get("billing") or "").lower().startswith(("recurring", "monthly")) else "one-time"})
-    terms = rc.get("payment_terms") if isinstance(rc.get("payment_terms"), dict) else {}
-    num = lambda k: float(rc[k]) if isinstance(rc.get(k), (int, float)) and rc[k] >= 0 else None
-    pc = rc.get("provider_count")
-    pub = b.get("publish")
-    prev = recap_row(sub_id)
-    published = (1 if pub in (True, 1, "1") else 0) if pub is not None else (prev["published"] if prev else 0)
-    vals = {"deal_id": deal_id, "hubspot_deal_id": hs_id or None, "proposal_name": s(rc.get("proposal_name"), 200),
-            "summary": s(rc.get("summary"), 2400), "goals_json": json.dumps(_strs(rc.get("goals"))),
-            "special_notes_json": json.dumps(_strs(rc.get("special_notes"))), "start_date": dstr(rc.get("start_date")) or None,
-            "provider_count": pc if isinstance(pc, int) and 0 < pc < 1000 else None,
-            "payer_count": rc.get("payer_count") if isinstance(rc.get("payer_count"), int) and 0 < rc["payer_count"] < 500 else None,
-            "location": s(rc.get("location"), 120), "line_items_json": json.dumps(items),
-            "one_time_total": num("one_time_total"), "recurring_monthly": num("recurring_monthly"),
-            "payment_terms_json": json.dumps(terms)[:20000], "terms_text_json": json.dumps(_strs(rc.get("terms_text"), 10, 400)),
-            "accepted": 1 if rc.get("accepted") in (True, 1, "1") else 0, "accepted_at": s(rc.get("accepted_at"), 40) or None,
-            "published": published, "source": s(b.get("source"), 40) or "qwilr", "pushed_at": iso(now())}
-    cols = ", ".join(vals)
-    db.execute(f"INSERT INTO cred_deal_recap (submission_id, {cols}) VALUES (?{', ?' * len(vals)}) ON CONFLICT (submission_id) DO UPDATE SET " +
-               ", ".join(f"{k} = excluded.{k}" for k in vals), (sub_id, *vals.values()))
-    if isinstance(vals["provider_count"], int) and published:   # admin-only previews never touch the form's scope fields
+def _on_published(sub_id: int, vals: dict) -> None:
+    if isinstance(vals.get("provider_count"), int):
         db.execute("UPDATE cred_submissions SET providers_expected = COALESCE(providers_expected, ?) WHERE id = ?", (vals["provider_count"], sub_id))
-    audit(sub_id, "sync", "recap_pushed", f"{len(items)} line item(s); published={published}")
-    res = rebuild_schedule(sub_id)
-    return {"submission_id": sub_id, "published": bool(published), "schedule": res, "payments": [
-        {k: p[k] for k in ("seq", "kind", "label", "amount_cents", "due_date", "due_label", "status")} for p in payments_rows(sub_id)]}
 
 
-@app.post("/api/sync/deal-recap")
-async def sync_deal_recap(request: Request):
-    """Box pushes the signed Qwilr proposal recap for a provisioned deal (bearer SYNC_TOKEN). Idempotent.
-    Body: {deal_id, hubspot_deal_id?, publish?: bool, recap: {summary, goals[], special_notes[], start_date, provider_count,
-    payer_count, location, line_items[], one_time_total, recurring_monthly, payment_terms{items[]}, terms_text[], accepted, accepted_at}}"""
-    require_sync(request)
-    b = await _json(request, 200_000)
-    deal_id = b.get("deal_id") if isinstance(b.get("deal_id"), int) else None
-    hs_id = str(b.get("hubspot_deal_id") or "").strip()
-    hs_id = hs_id if re.fullmatch(r"\d{3,20}", hs_id) else ""
-    sid = _sub_for_deal(deal_id, hs_id)
-    if not sid:
-        raise HTTPException(404, "not provisioned")
-    return apply_recap(sid, b, deal_id, hs_id)
+def recap_public(sub_id: int) -> dict | None:
+    return KB.recap_public(sub_id)
 
 
-@app.get("/api/sync/payments")
-def sync_payments(request: Request, deal_id: int):
-    """Payment schedule and status for a deal (bearer SYNC_TOKEN). Stripe ids only."""
-    require_sync(request)
-    sid = _sub_for_deal(deal_id, "")
-    if not sid:
-        raise HTTPException(404, "not provisioned")
-    bill = db.one("SELECT project_completed_at FROM cred_billing WHERE submission_id = ?", (sid,)) or {}
-    rc = recap_row(sid) or {}
-    return {"deal_id": deal_id, "submission_id": sid, "published": bool(rc.get("published")), "project_completed_at": bill.get("project_completed_at"),
-            "recap_confirmed": rc.get("customer_confirmed"), "recap_correction": rc.get("customer_correction"),
-            "payments": [{k: p[k] for k in ("seq", "kind", "label", "amount_cents", "due_date", "status", "paid_at", "paid_via")} for p in payments_rows(sid)]}
+def payments_public(sub_id: int) -> dict | None:
+    return KB.payments_public(sub_id)
 
 
-@app.put("/api/f/{token}/recap-confirm")
-async def recap_confirm(request: Request, token: str):
-    """Customer's 'Did we get this right?' answer (Y/N + optional correction). Works in any status except cancelled."""
-    limit(request, "wizard")
-    row = sub_by_token(request, token)
-    if not recap_public(row["id"]):
-        raise HTTPException(404, "Nothing to confirm.")
-    b = await _json(request, 10_000)
-    yn = s(b.get("confirmed"), 1).upper()
-    yn = yn if yn in ("Y", "N") else ""
-    db.execute("UPDATE cred_deal_recap SET customer_confirmed = ?, customer_correction = ?, confirmed_at = ? WHERE submission_id = ?",
-               (yn or None, s(b.get("correction"), 2000) or None, iso(now()) if yn else None, row["id"]))
-    audit(row["id"], "customer", "recap_confirmed", yn or "cleared")
-    return public_state(_row(row["id"]), request)
-
-
-def _pay_urls(request: Request) -> tuple[str, str]:
-    base = base_url(request)
-    return f"{base}/pay/return?session_id={{CHECKOUT_SESSION_ID}}", f"{base}/pay/return?cancelled=1"
-
-
-@app.post("/api/f/{token}/payments/{pay_id}/checkout")
-def pay_checkout(request: Request, token: str, pay_id: int):
-    """Creates a Stripe Checkout Session for one installment and returns its URL (opened in a new tab).
-    The private form token is never sent to Stripe; the return page needs only the Checkout session id."""
-    limit(request, "wizard")
-    row = sub_by_token(request, token)
-    if not payments_public(row["id"]):
-        raise HTTPException(404, "No invoice yet.")
-    p = next((x for x in payments_rows(row["id"]) if x["id"] == pay_id), None)
-    if not p:
-        raise HTTPException(404, "Invoice not found.")
-    if p["status"] in ("paid", "active"):
-        raise HTTPException(409, "This invoice is already paid. Thank you!")
-    if p["kind"] == "maintenance" and p["status"] != "due":
-        raise HTTPException(409, "Monthly maintenance starts when your credentialing project is complete.")
-    if not billing.stripe_enabled():
-        raise HTTPException(503, "Online payment is coming soon. Your CHS team will send payment instructions.")
-    practice = row["legal_name"] or row["invited_practice"] or "Your practice"
-    email = row["contact_email"] or row["invited_contact_email"] or None
-    ok, cancel = _pay_urls(request)
-    bill = db.one("SELECT * FROM cred_billing WHERE submission_id = ?", (row["id"],)) or {}
-    try:
-        if p["kind"] == "maintenance":
-            cs = billing.checkout_subscription(p, practice, email, ok, cancel, row["id"], bill.get("stripe_customer_id"))
-        else:
-            cs = billing.checkout_one_time(p, practice, email, ok, cancel, row["id"])
-    except billing.StripeError as exc:
-        audit(row["id"], "customer", "checkout_failed", str(exc)[:120])
-        raise HTTPException(502, "We couldn't open the payment page right now. Please try again in a few minutes.")
-    db.execute("UPDATE cred_payments SET stripe_session_id = ?, updated_at = ? WHERE id = ?", (cs.get("id"), iso(now()), p["id"]))
-    audit(row["id"], "customer", "checkout_started", f"payment {p['id']}")
-    return {"url": cs.get("url")}
-
-
-def _billing_upsert(sub_id: int, **kw) -> None:
-    db.execute("INSERT INTO cred_billing (submission_id, updated_at) VALUES (?, ?) ON CONFLICT (submission_id) DO NOTHING", (sub_id, iso(now())))
-    if kw:
-        db.execute("UPDATE cred_billing SET " + ", ".join(f"{k} = ?" for k in kw) + ", updated_at = ? WHERE submission_id = ?",
-                   (*kw.values(), iso(now()), sub_id))
-
-
-def _session_paid(cs: dict, via: str) -> bool:
-    """Marks the installment behind a completed Checkout Session as paid / the maintenance as active. Idempotent."""
-    md = cs.get("metadata") or {}
-    if md.get("app") != "cred":
-        return False
-    try:
-        sid, pid = int(md.get("submission_id")), int(md.get("payment_id"))
-    except (TypeError, ValueError):
-        return False
-    p = db.one("SELECT * FROM cred_payments WHERE id = ? AND submission_id = ?", (pid, sid))
-    if not p:
-        return False
-    t = iso(now())
-    cust = cs.get("customer") if isinstance(cs.get("customer"), str) else None
-    if cs.get("mode") == "subscription":
-        if cs.get("status") != "complete":
-            return False
-        db.execute("UPDATE cred_payments SET status = 'active', stripe_subscription_id = ?, stripe_session_id = ?, paid_at = COALESCE(paid_at, ?), "
-                   "paid_via = ?, updated_at = ? WHERE id = ?", (cs.get("subscription"), cs.get("id"), t, via, t, pid))
-    else:
-        if cs.get("payment_status") != "paid":
-            return False
-        if p["status"] == "paid":
-            return True
-        amt = cs.get("amount_total")
-        note = (f"Stripe charged {_money(amt)}, schedule says {_money(p['amount_cents'])}: please review"
-                if isinstance(amt, int) and amt != p["amount_cents"] else None)
-        db.execute("UPDATE cred_payments SET status = 'paid', stripe_session_id = ?, stripe_payment_intent = ?, paid_at = ?, paid_via = ?, note = ?, updated_at = ? "
-                   "WHERE id = ?", (cs.get("id"), cs.get("payment_intent") if isinstance(cs.get("payment_intent"), str) else None, t, via, note, t, pid))
-        pm = None
-        try:
-            if isinstance(cs.get("payment_intent"), str) and billing.stripe_enabled():
-                pm = billing.stripe_call("GET", f"/payment_intents/{cs['payment_intent']}").get("payment_method")
-        except billing.StripeError:
-            pm = None
-        upd = {}
-        if cust:
-            upd["stripe_customer_id"] = cust
-        if isinstance(pm, str):
-            upd["stripe_payment_method"] = pm
-        _billing_upsert(sid, **upd)
-    audit(sid, "stripe", "payment_received", f"payment {pid} via {via}")
-    return True
-
-
-@app.get("/pay/return")
-def pay_return(request: Request, session_id: str = "", cancelled: str = ""):
-    """Where Stripe Checkout sends the customer back. Confirms the session with Stripe (server-side), so the payment is
-    recorded even before the webhook arrives. Shows no form data."""
-    limit(request, "page")
-    msg, ok = "Payment cancelled. Nothing was charged. You can close this tab and return to your form.", False
-    if session_id and re.fullmatch(r"cs_(test|live)_[A-Za-z0-9]{10,200}", session_id) and billing.stripe_enabled():
-        try:
-            cs = billing.stripe_call("GET", f"/checkout/sessions/{session_id}")
-            ok = _session_paid(cs, "checkout_return")
-            msg = ("Thank you! Your payment was received. You can close this tab and return to your form."
-                   if ok else "We're confirming your payment with the bank. You can close this tab; your form will update shortly.")
-        except billing.StripeError:
-            msg = "We're confirming your payment. You can close this tab; your form will update shortly."
-    elif not cancelled:
-        msg = "You can close this tab and return to your form."
-    from fastapi.responses import HTMLResponse
-    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Payment</title><link rel="stylesheet" href="{MOUNT_PREFIX}/static/base.css"><link rel="stylesheet" href="{MOUNT_PREFIX}/static/app.css"></head>
-<body><main><div class="card center"><div class="emoji">{'✅' if ok else '💳'}</div><h1>{'Payment received' if ok else 'Payment'}</h1><p class="lead">{msg}</p>
-<p class="hint">Continuant Healthcare Solutions · Credentialing Kickoff</p></div></main></body></html>""")
-
-
-@app.post("/api/stripe/webhook")
-async def stripe_webhook(request: Request):
-    """Stripe webhook (signature-verified with STRIPE_WEBHOOK_SECRET). Marks installments paid, maintenance active/cancelled."""
-    limit(request, "sync")
-    secret = billing.stripe_webhook_secret()
-    raw = await request.body()
-    if len(raw) > 500_000:
-        raise HTTPException(413, "Too large.")
-    if not secret:
-        raise HTTPException(503, "Webhook not configured.")
-    if not billing.verify_webhook(raw, request.headers.get("stripe-signature", ""), secret):
-        raise HTTPException(400, "Bad signature.")
-    try:
-        ev = json.loads(raw)
-    except json.JSONDecodeError:
-        raise HTTPException(400, "Bad payload.")
-    eid, typ = s(ev.get("id"), 80), s(ev.get("type"), 80)
-    if eid and db.one("SELECT 1 AS x FROM cred_stripe_events WHERE event_id = ?", (eid,)):
-        return {"received": True, "duplicate": True}
-    obj = ((ev.get("data") or {}).get("object") or {})
-    handled = False
-    if typ in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
-        handled = _session_paid(obj, "webhook")
-    elif typ in ("customer.subscription.deleted", "customer.subscription.updated"):
-        md = obj.get("metadata") or {}
-        if md.get("app") == "cred" and str(md.get("payment_id") or "").isdigit():
-            st = obj.get("status")
-            new = "cancelled" if typ.endswith("deleted") or st in ("canceled", "incomplete_expired") else "active" if st in ("active", "trialing", "past_due") else None
-            if new:
-                db.execute("UPDATE cred_payments SET status = ?, stripe_subscription_id = ?, note = ?, updated_at = ? WHERE id = ? AND kind = 'maintenance'",
-                           (new, obj.get("id"), f"Stripe subscription {st}", iso(now()), int(md["payment_id"])))
-                handled = True
-    elif typ in ("invoice.paid", "invoice.payment_failed"):
-        sub_id = obj.get("subscription") if isinstance(obj.get("subscription"), str) else None
-        if sub_id:
-            p = db.one("SELECT id, submission_id FROM cred_payments WHERE stripe_subscription_id = ?", (sub_id,))
-            if p:
-                note = (f"Last monthly invoice paid {today_local().isoformat()}" if typ == "invoice.paid"
-                        else f"Monthly invoice payment failed {today_local().isoformat()}")
-                db.execute("UPDATE cred_payments SET note = ?, updated_at = ? WHERE id = ?", (note, iso(now()), p["id"]))
-                audit(p["submission_id"], "stripe", typ.replace(".", "_"))
-                handled = True
-    if eid:
-        db.execute("INSERT OR IGNORE INTO cred_stripe_events (event_id, type, received_at) VALUES (?,?,?)", (eid, typ, iso(now())))
-    return {"received": True, "handled": handled}
-
-
-# admin
 def billing_admin(sub_id: int) -> dict:
-    rc = recap_row(sub_id)
-    bill = db.one("SELECT project_completed_at, project_completed_by, stripe_customer_id IS NOT NULL AS has_customer, "
-                  "stripe_payment_method IS NOT NULL AS has_card FROM cred_billing WHERE submission_id = ?", (sub_id,)) or {}
-    out = {"stripe_mode": billing.stripe_mode(), "webhook_configured": bool(billing.stripe_webhook_secret()), "billing": bill, "recap": None,
-           "payments": payments_rows(sub_id)}
-    if rc:
-        out["recap"] = {k: rc[k] for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "payer_count",
-                                           "location", "one_time_total", "recurring_monthly", "accepted", "accepted_at", "published",
-                                           "customer_confirmed", "customer_correction", "confirmed_at", "source", "pushed_at")}
-        out["recap"].update(goals=_jl(rc["goals_json"]), special_notes=_jl(rc["special_notes_json"]), line_items=_jl(rc["line_items_json"]),
-                            terms=_jl(rc["terms_text_json"]), payment_terms=_jd(rc["payment_terms_json"]), schedule_notes=_jl(rc["schedule_notes_json"]))
-    return out
+    return KB.billing_admin(sub_id)
 
 
-@app.post("/api/admin/submissions/{sub_id}/recap/publish")
-async def admin_recap_publish(request: Request, sub_id: int):
-    require_admin(request)
-    _sub(sub_id)
-    b = await _json(request)
-    if not recap_row(sub_id):
-        raise HTTPException(404, "No Qwilr recap pushed for this form yet.")
-    v = 1 if b.get("published") in (True, 1, "1") else 0
-    db.execute("UPDATE cred_deal_recap SET published = ? WHERE submission_id = ?", (v, sub_id))
-    audit(sub_id, "admin", "recap_published" if v else "recap_unpublished")
-    return billing_admin(sub_id)
+def apply_recap(sub_id: int, b: dict, deal_id: int | None, hs_id: str) -> dict:
+    return KB.apply_recap(sub_id, b, deal_id, hs_id, _on_published)
 
 
-@app.post("/api/admin/submissions/{sub_id}/schedule/rebuild")
-def admin_schedule_rebuild(request: Request, sub_id: int):
-    require_admin(request)
-    _sub(sub_id)
-    res = rebuild_schedule(sub_id, force=True)
-    return dict(billing_admin(sub_id), result=res)
-
-
-@app.post("/api/admin/payments/{pay_id}/mark-paid")
-async def admin_mark_paid(request: Request, pay_id: int):
-    """Records an offline payment (check / ACH outside Stripe)."""
-    require_admin(request)
-    p = db.one("SELECT * FROM cred_payments WHERE id = ?", (pay_id,))
-    if not p:
-        raise HTTPException(404, "Not found.")
-    b = await _json(request)
-    undo = b.get("undo") in (True, 1, "1")
-    t = iso(now())
-    if undo:
-        if p["paid_via"] not in ("offline", None):
-            raise HTTPException(409, "Only offline payments can be undone here; refund Stripe payments in Stripe.")
-        db.execute("UPDATE cred_payments SET status = CASE WHEN kind = 'maintenance' THEN 'waiting' ELSE 'scheduled' END, paid_at = NULL, paid_via = NULL, "
-                   "note = NULL, updated_at = ? WHERE id = ?", (t, pay_id))
-    else:
-        db.execute("UPDATE cred_payments SET status = ?, paid_at = ?, paid_via = 'offline', note = ?, updated_at = ? WHERE id = ?",
-                   ("active" if p["kind"] == "maintenance" else "paid", t, s(b.get("note"), 200) or None, t, pay_id))
-    audit(p["submission_id"], "admin", "payment_unmarked" if undo else "payment_marked_paid", f"payment {pay_id}")
-    return billing_admin(p["submission_id"])
-
-
-@app.post("/api/admin/submissions/{sub_id}/project-complete")
-async def admin_project_complete(request: Request, sub_id: int):
-    """Marks the initial credentialing project complete, which starts monthly maintenance:
-    with Stripe and a card saved at an earlier payment, the subscription starts right away; otherwise the customer's
-    payment section offers 'Start monthly maintenance' (Stripe Checkout, subscription mode)."""
-    require_admin(request)
-    r = _sub(sub_id)
-    b = await _json(request)
-    undo = b.get("undo") in (True, 1, "1")
-    t = iso(now())
-    maint = db.one("SELECT * FROM cred_payments WHERE submission_id = ? AND kind = 'maintenance' ORDER BY id LIMIT 1", (sub_id,))
-    if undo:
-        if maint and maint["status"] == "active" and maint["paid_via"] != "offline":
-            raise HTTPException(409, "Maintenance is already active in Stripe; cancel the subscription in Stripe first.")
-        _billing_upsert(sub_id, project_completed_at=None, project_completed_by=None)
-        if maint:
-            db.execute("UPDATE cred_payments SET status = 'waiting', due_date = NULL, due_label = ?, paid_at = NULL, paid_via = NULL, updated_at = ? WHERE id = ?",
-                       ("Starts when your credentialing project is complete", t, maint["id"]))
-        audit(sub_id, "admin", "project_complete_undone")
-        return billing_admin(sub_id)
-    _billing_upsert(sub_id, project_completed_at=t, project_completed_by=s(b.get("by"), 60) or "admin")
-    result = "no maintenance in the proposal"
-    if maint and maint["status"] in ("waiting", "due"):
-        db.execute("UPDATE cred_payments SET status = 'due', due_date = ?, due_label = ?, updated_at = ? WHERE id = ?",
-                   (today_local().isoformat(), "Starts now: your project is complete", t, maint["id"]))
-        result = "maintenance due: customer can start it from the form"
-        bill = db.one("SELECT * FROM cred_billing WHERE submission_id = ?", (sub_id,)) or {}
-        if billing.stripe_enabled() and bill.get("stripe_customer_id"):
-            try:
-                sub = billing.start_subscription(dict(maint), r["legal_name"] or r["invited_practice"] or "Practice", bill["stripe_customer_id"],
-                                                 bill.get("stripe_payment_method"), sub_id)
-                db.execute("UPDATE cred_payments SET status = 'active', stripe_subscription_id = ?, paid_at = ?, paid_via = 'stripe_subscription', "
-                           "note = ?, updated_at = ? WHERE id = ?", (sub.get("id"), t, f"Stripe subscription {sub.get('status')}", t, maint["id"]))
-                result = f"maintenance subscription started ({sub.get('status')})"
-            except billing.StripeError as exc:
-                result = f"maintenance due; automatic start failed ({str(exc)[:80]}), customer can start it from the form"
-    audit(sub_id, "admin", "project_complete", result)
-    return dict(billing_admin(sub_id), result=result)
+_kick.install_routes(app, KB, _kick.SimpleNamespace(
+    limit=limit, sub_by_token=sub_by_token, row=_row, public_state=public_state, require_admin=require_admin, require_sync=require_sync,
+    sub=_sub, json=_json, base_url=base_url, mount=MOUNT_PREFIX, title="Credentialing Kickoff",
+    practice=lambda r: r["legal_name"] or r["invited_practice"] or "Your practice",
+    email=lambda r: r["contact_email"] or r["invited_contact_email"] or None,
+    sub_for_deal=_sub_for_deal, on_published=_on_published))
 
 
 # --------------------------------------------------------------------------- migration (bearer SYNC_TOKEN)
@@ -2284,6 +1857,7 @@ async def migration_import(request: Request):
     finally:
         os.remove(tmp)
     db.init()  # adds any tables/columns newer than the legacy schema
+    KB.init()
     db.execute("INSERT OR REPLACE INTO cred_meta (key, value) VALUES ('migration_imported_at', ?)", (iso(now()),))
     return {"imported": True, "tables": counts}
 

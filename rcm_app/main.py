@@ -28,6 +28,9 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from cred_app import billing, lookups
+from shared import kickoff as _kick
+
 from . import db, exports, tasks as taskgen
 from .bizdays import roll
 from .validation import (CHOICES, LABELS, STATES, earliest_go_live, is_na, norm_npi, norm_phone, step_of, tin_valid,
@@ -92,6 +95,7 @@ def today_local() -> dt.date:
 @app.on_event("startup")
 def _startup() -> None:
     db.init()
+    KB.init()
 
 
 # --------------------------------------------------------------------------- security (same approach as prospect-wizard)
@@ -221,7 +225,7 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
             ("medicare_group_ptan", "medicare_group_ptan"), ("specialty", "specialty"), ("treats_medicare", "treats_medicare"),
             ("billing_npi_mode", "billing_npi_mode"), ("bills_facility_charges", "bills_facility_charges"))},
         "contacts": {"primary": ct("primary_billing"), "secondary": ct("secondary_billing")},
-        "locations": [{k: l[k] or "" for k in ("street1", "street2", "city", "state", "zip", "group_npi")} for l in locs],
+        "locations": [{k: l.get(k) or "" for k in ("street1", "street2", "city", "state", "zip", "county", "group_npi")} for l in locs],
         "providers": {"over_10": bool(r["providers_over_10"]),
                       "list": [{"name": p["provider_name"] or "", "npi": p["npi"] or "", "ptan": p["ptan"] or ""} for p in provs]},
         "payers": {"in_network_text": r["payers_in_network_text"] or "", "fee_schedules": r["fee_schedules_access"] or ""},
@@ -319,9 +323,9 @@ def save_answers_db(row: dict, a: dict, tin_raw: str | None, step: int | None) -
             if not isinstance(l, dict):
                 continue
             st = s(l.get("state"), 2).upper()
-            conn.execute("INSERT INTO rcm_locations (submission_id, seq, street1, street2, city, state, zip, group_npi) VALUES (?,?,?,?,?,?,?,?)",
+            conn.execute("INSERT INTO rcm_locations (submission_id, seq, street1, street2, city, state, zip, county, group_npi) VALUES (?,?,?,?,?,?,?,?,?)",
                          (sid, i + 1, s(l.get("street1"), 200), s(l.get("street2"), 200), s(l.get("city"), 100),
-                          st if st in STATES else "", s(l.get("zip"), 10), norm_npi(l.get("group_npi"))))
+                          st if st in STATES else "", s(l.get("zip"), 10), s(l.get("county"), 60), norm_npi(l.get("group_npi"))))
         conn.execute("DELETE FROM rcm_providers WHERE submission_id = ?", (sid,))
         for i, r in enumerate((p.get("list") or [])[:10]):
             if isinstance(r, dict):
@@ -379,7 +383,8 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
             "uploads": uploads_public(row["id"]), "resume_link": f"{base_url(request)}/f/{r['token']}",
             "expires_at": r["expires_at"], "submitted_at": r["submitted_at"],
             "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "",
-            "earliest_go_live": earliest_go_live(today_local()).isoformat(), **ev}
+            "earliest_go_live": earliest_go_live(today_local()).isoformat(), "recap": KB.recap_public(row["id"]),
+            "payments": KB.payments_public(row["id"]), "lookups": {"usps": lookups.usps_enabled()}, **ev}
 
 
 # --------------------------------------------------------------------------- pages
@@ -459,7 +464,7 @@ async def put_answers(request: Request, token: str):
         raise HTTPException(409, "This form was already submitted. Contact your CHS / PPS team to make changes.")
     body = await _json(request)
     a = body.get("answers") if isinstance(body.get("answers"), dict) else {}
-    step = body.get("step") if isinstance(body.get("step"), int) and 0 <= body.get("step") <= 7 else None
+    step = body.get("step") if isinstance(body.get("step"), int) and 0 <= body.get("step") <= 8 else None   # 8 = Locations, tax ID & documents
     tin = body.get("tin") if isinstance(body.get("tin"), str) else None
     warns = save_answers_db(row, a, tin, step)
     extra = {"group.tin": "Practice TIN should be 9 digits, like 12-3456789."} if "tin" in warns else None
@@ -737,7 +742,8 @@ def admin_detail(request: Request, sub_id: int):
             "tasks": db.all("SELECT * FROM rcm_tasks WHERE submission_id = ? ORDER BY sort", (sub_id,)),
             "npi_checks": db.all("SELECT npi, used_for, result, nppes_name, enumeration_type, checked_at FROM rcm_npi_checks WHERE submission_id = ? ORDER BY id", (sub_id,)),
             "payers": db.all("SELECT payer_name, payer_class FROM rcm_payers WHERE submission_id = ? ORDER BY seq", (sub_id,)),
-            "audit": db.all("SELECT at, actor, action, detail FROM rcm_audit WHERE submission_id = ? ORDER BY id DESC LIMIT 60", (sub_id,))}
+            "audit": db.all("SELECT at, actor, action, detail FROM rcm_audit WHERE submission_id = ? ORDER BY id DESC LIMIT 60", (sub_id,)),
+            "billing": KB.billing_admin(sub_id)}
 
 
 @app.post("/api/admin/submissions/{sub_id}/reveal-tin")
@@ -1155,7 +1161,7 @@ async def sync_provision(request: Request):
         answers["group"]["go_live_date"] = gl
     if first or last or contact_email or contact_phone:
         answers["contacts"] = {"primary": {"first": first, "last": last, "email": contact_email, "phone": contact_phone}}
-    save_answers_db(row, answers, None, 1 if gl or (first or contact_email) else 0)
+    save_answers_db(row, answers, None, 0)   # land on Welcome (Qwilr recap) first
     if cid:
         _link(sub["id"], cid, deal_id, project_id, "closed_won_provision", linked_by="sync")
     db.execute("INSERT INTO rcm_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?)",
@@ -1177,6 +1183,44 @@ def admin_sync_status(request: Request):
     m = db.one("SELECT value FROM rcm_meta WHERE key = 'last_sync_pull'")
     d = db.one("SELECT COUNT(*) AS n, MAX(pushed_at) AS at FROM rcm_customer_directory")
     return {"last_sync_pull": m["value"] if m else None, "directory_count": d["n"] if d else 0, "directory_pushed_at": d["at"] if d else None}
+
+
+# --------------------------------------------------------------------------- Qwilr recap + payments + quick-pay + Stripe, lookups
+# Same shared implementation as the Credentialing Kickoff (shared/kickoff.py); tables rcm_deal_recap / rcm_payments / rcm_billing.
+KB = _kick.Kickoff("rcm", db, "rcm_submissions", audit, now, iso, today_local,
+                   project_label="Initial RCM setup", maint_label="Monthly RCM service fee",
+                   maint_wait="Starts when your RCM setup is complete (go-live)", product="RCM Onboarding")
+
+
+def _row(sub_id: int) -> dict | None:
+    return db.one("SELECT * FROM rcm_submissions WHERE id = ?", (sub_id,))
+
+
+def _sub_for_deal(deal_id: int | None, hs_id: str) -> int | None:
+    if hs_id:
+        r = db.one("SELECT submission_id FROM rcm_hubspot_deals WHERE hubspot_deal_id = ?", (hs_id,))
+        if r:
+            return r["submission_id"]
+    if isinstance(deal_id, int):
+        r = db.one("SELECT submission_id FROM rcm_provisions WHERE deal_id = ?", (deal_id,)) or \
+            db.one("SELECT submission_id FROM rcm_customer_links WHERE deal_id = ? ORDER BY submission_id LIMIT 1", (deal_id,))
+        if r:
+            return r["submission_id"]
+    return None
+
+
+def _email(r: dict) -> str | None:
+    c = db.one("SELECT email FROM rcm_contacts WHERE submission_id = ? AND role = 'primary_billing'", (r["id"],)) or {}
+    return c.get("email") or r["invited_contact_email"] or None
+
+
+_H = _kick.SimpleNamespace(
+    limit=limit, sub_by_token=sub_by_token, row=_row, public_state=public_state, require_admin=require_admin, require_sync=require_sync,
+    sub=_sub, json=_json, base_url=base_url, mount=MOUNT_PREFIX, title="RCM Onboarding",
+    practice=lambda r: r["legal_name"] or r["invited_practice"] or "Your practice", email=_email,
+    sub_for_deal=_sub_for_deal, on_published=None)
+_kick.install_routes(app, KB, _H)
+_kick.install_lookups(app, _H, lookups)
 
 
 # --------------------------------------------------------------------------- migration (bearer SYNC_TOKEN)
@@ -1243,5 +1287,6 @@ async def migration_import(request: Request):
     finally:
         os.remove(tmp)
     db.init()  # adds any tables/columns newer than the legacy schema
+    KB.init()
     db.execute("INSERT OR REPLACE INTO rcm_meta (key, value) VALUES ('migration_imported_at', ?)", (iso(now()),), returning_id=False)
     return {"imported": True, "tables": counts}

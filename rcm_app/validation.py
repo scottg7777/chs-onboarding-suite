@@ -28,9 +28,13 @@ LABELS = {
     "established_billing_only": "Established Group PPS Billing only", "Y": "Yes", "N": "No", "U": "Unknown",
     "group": "Group NPI", "individual": "Individual NPI", "both": "Both", "daily": "Daily", "weekly": "Weekly", "other": "Other",
 }
-STEP_OF_PREFIX = [("group.", 1), ("contacts.", 1), ("locations.", 1), ("uploads.address_file", 1),
-                  ("providers.", 2), ("uploads.provider_roster", 2), ("payers.", 3), ("systems.", 4),
-                  ("billing.", 5), ("uploads.w9", 5), ("uploads.ein_letter", 5)]
+# Sections (ids are stored in current_step, so they never change meaning): 1 About your group, 2 Providers, 3 Insurance payers,
+# 4 Systems access, 5 Billing processes, 8 Locations, tax ID & documents (6 = review, 7 = submitted). The wizard shows them
+# easiest-first: 1, 4, 3, 5, 2, 8. Answers are stored by field key, so moving a question between sections loses nothing.
+STEP_OF_PREFIX = [("group.location_count", 8), ("group.tin", 8), ("group.medicare_group_ptan", 8), ("locations.", 8),
+                  ("uploads.address_file", 8), ("uploads.w9", 8), ("uploads.ein_letter", 8),
+                  ("group.", 1), ("contacts.", 1), ("providers.", 2), ("uploads.provider_roster", 2), ("payers.", 3), ("systems.", 4),
+                  ("billing.", 5)]
 
 
 def step_of(path: str) -> int:

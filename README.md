@@ -95,3 +95,29 @@ the SQLite file name are unchanged, so existing links keep working.
 - Admin: "Recap & payments" tab (recap, terms, schedule/status, publish/hide, rebuild, mark paid offline, mark project complete).
 - Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_kickoff.py` (synthetic; the webhook test runs
   when `STRIPE_WEBHOOK_SECRET_FOR_TESTS` equals the local server's `STRIPE_WEBHOOK_SECRET`).
+
+## Quick-pay discount and RCM parity (2026-11-30)
+- **Shared code**: `shared/kickoff.py` (recap, payment schedule, quick-pay, Stripe checkout/webhook, admin billing routes and the
+  ZIP/address/NPI lookup routes, installed into both apps with a table prefix `cred_` / `rcm_`) and `suite/static/`
+  (`kickoff-ui.js`, `kickoff-admin.js`, `kickoff.css`, served at `/suite-static/*`, same origin so the CSP is unchanged).
+- **Quick-pay**: when the Qwilr payment terms carry a quick-pay discount ("full ... fee within ten (10) business days qualifies
+  for up to a 5% discount"), the payment page shows **Pay in full now and save X%** next to the standard schedule. X comes from
+  the terms (default 5 for "up to 5%"), the window from the terms (default 10 business days). The deadline counts business days
+  after the signing date (Qwilr `accepted_at`, else the recap start date), skipping weekends and US federal holidays (observed
+  dates). One-time charges only; monthly fees are never discounted. The option disappears after the deadline or once any
+  one-time installment is paid on the standard schedule. `POST /{app}/api/f/{token}/pay-in-full/checkout` → one Stripe Checkout
+  line for the discounted total (metadata `kind=pay_in_full`, `payment_ids`, `expected_cents`); the webhook / return page marks
+  every listed one-time row paid (`paid_cents` split proportionally, `paid_option=quick_pay_full`) and records the choice in
+  billing (`payment_option = quick_pay_full | standard`). Admin "Recap & payments" shows **Payment option chosen**, the
+  quick-pay deadline and amounts, and "Record pay-in-full (offline)" (`POST /{app}/api/admin/submissions/{id}/quick-pay/mark-paid`).
+- **RCM wizard** (`/rcm`, same URLs and field keys): easiest-first sections (About your group → Systems access → Insurance payers
+  → Billing processes → Providers → Locations, tax ID & documents; ids in `current_step` unchanged, new id 8 for the last one),
+  Yes/No click boxes (No stores `N/A` for optional text answers, as before), the big completion bar, ZIP → city/state/county
+  (new `rcm_locations.county`), "Check address", NPI Registry prefill (group NPI → legal name, specialty, primary address;
+  provider NPI → name; search by name). TIN stays encrypted and masked.
+- **Recap + payments in RCM**: `POST /rcm/api/sync/deal-recap`, `GET /rcm/api/sync/payments` (bearer `RCM_SYNC_TOKEN`). One
+  agreement is billed once: `billing_home` = `cred` when the deal also has a Credentialing Kickoff form (the RCM form then shows
+  the recap and points to the Credentialing form for payment), else `rcm`. Stripe webhook: either `/cred/api/stripe/webhook` or
+  `/rcm/api/stripe/webhook` (sessions carry `metadata.app`). Box side: `suite_recap.py` pushes to every form the deal has.
+- Tests: `STRIPE_WEBHOOK_SECRET_FOR_TESTS=... BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/` (adds
+  `tests/test_quickpay_rcm.py`; synthetic, deletes what it creates).

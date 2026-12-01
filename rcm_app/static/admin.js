@@ -56,7 +56,7 @@
       <p class="muted">Customer link: <code>${esc(s.link)}</code> · submitted ${local(s.submitted_at)} · completeness ${s.completeness_pct}%</p>`;
     if (s.golive_risk) html += `<div class="risk-banner">⚠️ Go-live date risk: requested ${md(s.go_live_date)}, earliest feasible ${md(s.earliest_feasible)}. See task RCM-00.</div>`;
     html += `<div class="kpis"><div class="kpi"><b>${tasks.length}</b><span>tasks generated</span></div><div class="kpi"><b>${open}</b><span>open</span></div><div class="kpi"><b>${blocked}</b><span>blocked</span></div><div class="kpi"><b>${s.gates_done}/10</b><span>go-live gates complete</span></div><div class="kpi"><b>${custTasks}</b><span>waiting on customer</span></div><div class="kpi"><b>${md(s.earliest_feasible)}</b><span>earliest feasible go-live</span></div></div>`;
-    html += `<div class="tabs" role="tablist">${[["tasks", "Task list"], ["answers", "Answers"], ["checks", "NPI checks & uploads"], ["link", "Customer link"], ["audit", "Audit"]].map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
+    html += `<div class="tabs" role="tablist">${[["tasks", "Task list"], ["answers", "Answers"], ["checks", "NPI checks & uploads"], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]].map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
     if (tab === "tasks") {
       if (!tasks.length) html += `<p class="muted">The task list is generated when the customer submits the form.${errs.length ? ` ${errs.length} answers are still missing or need fixing.` : ""}</p>`;
       else {
@@ -86,6 +86,8 @@
     } else if (tab === "checks") {
       html += `<h3>NPPES checks</h3>${d.npi_checks.length ? `<table class="tasks"><thead><tr><th>NPI</th><th>Used for</th><th>Result</th><th>NPPES name</th><th>Type</th><th>Checked</th></tr></thead><tbody>${d.npi_checks.map((x) => `<tr><td>${esc(x.npi)}</td><td>${esc(x.used_for)}</td><td><span class="pill ${x.result === "found" ? "ok" : "bad"}">${esc(x.result)}</span></td><td>${esc(x.nppes_name)}</td><td>${esc(x.enumeration_type)}</td><td>${local(x.checked_at)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">Not run yet.</p>'}
         <h3 class="mt">Uploads</h3>${d.uploads.length ? `<ul>${d.uploads.map((u) => `<li><b>${esc(u.kind)}</b>: <a href="/rcm/api/admin/submissions/${s.id}/uploads/${u.id}">${esc(u.name)}</a> (${Math.round(u.size / 1024)} KB)</li>`).join("")}</ul>` : '<p class="muted">None.</p>'}`;
+    } else if (tab === "billing") {
+      html += window.KickoffAdmin.tab(d.billing || {});
     } else if (tab === "link") {
       const l = s.customer_link;
       html += `<p>${l ? `Linked to <b>${esc(l.customer_practice_name)}</b> (customer #${l.customer_id}${l.deal_id ? `, deal #${l.deal_id}` : ""}${l.project_id ? `, project ${esc(l.project_id)}` : ""}) · ${esc(l.match_method)}` : "Not linked to a customers.db customer yet."}</p>
@@ -133,6 +135,7 @@
     try {
       if (t.dataset.open) return openDetail(+t.dataset.open);
       if (t.dataset.tab) { tab = t.dataset.tab; return renderDetail(); }
+      if (await window.KickoffAdmin.click(t, { api, base: "/rcm", id, done: async () => { tab = "billing"; await openDetail(id); loadList(); } })) return;
       if (t.id === "refresh") return loadList();
       if (t.id === "logout") { await api("POST", "/rcm/api/admin/logout"); return showLogin(); }
       switch (t.dataset.act) {

@@ -3,6 +3,7 @@
    ever shown back as masks. They are never put in the answers object and never kept after the server accepts them. */
 (() => {
   "use strict";
+  const KUI = window.KickoffUI;
   const token = decodeURIComponent(location.pathname.split("/").pop());
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -75,17 +76,7 @@
     refreshErrors();
   }
   /* Easy-to-read completion bar: big percentage, a friendly line and one dot per section (click to jump). */
-  function paintProgress() {
-    const pct = S.status && !editable() ? 100 : Math.max(0, Math.min(100, S.completeness_pct || 0));
-    $("#bar").style.width = Math.max(pct, 3) + "%";
-    $("#pct").textContent = pct + "%";
-    const pb = $(".progress.big"); if (pb) pb.setAttribute("aria-valuenow", String(pct));
-    const by = S.errors_by_step || {};
-    const done = ORDER.filter((s) => !(by[s] && by[s].length)).length;
-    $("#sec-done").textContent = `${done} of ${ORDER.length} sections complete`;
-    $("#cheer").textContent = pct >= 100 ? "All set! 🎉" : pct >= 75 ? "Almost there!" : pct >= 50 ? "Over halfway!" : pct >= 20 ? "Great progress!" : "Great start! Easy questions first.";
-    $("#dots").innerHTML = ORDER.map((s, i) => `<li><button type="button" class="dot-step ${by[s] && by[s].length ? "" : "ok"} ${s === step ? "cur" : ""}" data-goto="${s}" title="${esc(STEPS[s])}" aria-label="Section ${i + 1}: ${esc(STEPS[s])}${by[s] && by[s].length ? "" : " (complete)"}">${by[s] && by[s].length ? i + 1 : "✓"}</button><span>${esc(STEPS[s])}</span></li>`).join("");
-  }
+  function paintProgress() { KUI.paintProgress({ S, order: ORDER, steps: STEPS, step, done100: S.status && !editable() }); }
   function fatal(msg) { $("#nav").classList.add("hidden"); $("#card").innerHTML = `<div class="emoji">🔒</div><h1>${esc(msg)}</h1>`; }
 
   // ----------------------------------------------------------------- field builders
@@ -191,105 +182,23 @@
 
 
   // ----------------------------------------------------------------- "here's what we heard" recap (signed Qwilr proposal)
-  const money = (v) => v == null ? "" : "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: Number(v) % 1 ? 2 : 0, maximumFractionDigits: 2 });
-  const longDate = (iso) => { if (!iso) return ""; const [y, m, d] = iso.slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }); };
+  const longDate = KUI.longDate;
   let recapNote = null, recapTimer = null;
-  function recapPanel() {
-    const r = S.recap; if (!r) return "";
-    const facts = [["🚀", "Project start", r.start_date ? longDate(r.start_date) : "As soon as this form is in"],
-      ["👩‍⚕️", "Providers to credential", r.provider_count || "—"], ...(r.payer_count ? [["🏥", "Insurance plans per provider", r.payer_count]] : []),
-      ...(r.location ? [["📍", "Location", r.location]] : [])];
-    const items = (r.line_items || []).map((x) => `<tr><td>${esc(x.name)}${x.qty && x.qty !== 1 ? ` <span class="muted">× ${x.qty}</span>` : ""}</td><td class="num">${money(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}</td></tr>`).join("");
-    const conf = r.confirmed || "";
-    const p = S.payments;
-    return `<div class="recap" id="recap"><p class="eyebrow">Here's what we heard from you</p>
-      ${r.summary ? `<p class="recap-sum">${esc(r.summary)}</p>` : ""}
-      <div class="facts">${facts.map(([i, k, v]) => `<div class="fact"><span class="fi">${i}</span><div><small>${esc(k)}</small><b>${esc(v)}</b></div></div>`).join("")}</div>
-      ${r.goals && r.goals.length ? `<h3>Your goals</h3><ul class="ticks">${r.goals.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
-      ${r.special_notes && r.special_notes.length ? `<h3>Things we'll keep in mind</h3><ul class="notes">${r.special_notes.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
-      ${items ? `<details class="sold"><summary>What's included in your agreement</summary><table class="sold-t"><tbody>${items}</tbody></table></details>` : ""}
-      <div class="field yn-recap"><label>Did we get this right?</label><div class="chips small" role="radiogroup">${YN.map(([v, lab]) => `<button type="button" class="chip" role="radio" data-recap="${v}" aria-pressed="${conf === v}">${v === "Y" ? "Yes, that's right" : "Not quite"}</button>`).join("")}</div>
-        ${conf === "Y" ? '<div class="hint ok-hint">Thank you! Let\'s get started.</div>' : ""}
-        ${conf === "N" ? `<textarea id="recap-note" data-recapnote="1" maxlength="2000" placeholder="What should we correct? (it saves automatically)">${esc(recapNote ?? r.correction ?? "")}</textarea>` : ""}</div>
-      ${p && p.items.length ? `<div class="pay-teaser">💳 ${p.due_now_cents ? `Your first invoice (<b>${esc(p.items.find((x) => x.status === "due" && x.kind === "one_time")?.amount || "")}</b>) is ready.` : "Your payment schedule is ready."} <button class="btn-link" type="button" id="gopay">See invoice &amp; payment options</button></div>` : ""}
-    </div>`;
-  }
+  const recapPanel = () => KUI.recapPanel(S, { note: recapNote, providerLabel: "Providers to credential" });
   async function saveRecap(confirmed, correction) {
     try { const d = await api("PUT", "/recap-confirm", { confirmed, correction }); S.recap = d.recap; } catch (e) { toast(e.message); }
   }
 
-  // ----------------------------------------------------------------- invoice & payment section (end of the process)
-  const PAYLAB = { due: ["bad", "Due now"], scheduled: ["warn", "Scheduled"], paid: ["ok", "Paid"], waiting: ["", "After project completion"], active: ["ok", "Active"], cancelled: ["", "Cancelled"] };
-  function paySection() {
-    const p = S.payments; if (!p || !p.items.length) return "";
-    const rows = p.items.map((x) => {
-      const [cls, lab] = PAYLAB[x.status] || ["", x.status];
-      const canPay = p.stripe_enabled && ((x.kind === "one_time" && ["due", "scheduled"].includes(x.status)) || (x.kind === "maintenance" && x.status === "due"));
-      const when = x.status === "paid" ? `Paid ${fmtDate((x.paid_at || "").slice(0, 10))}` : x.kind === "maintenance" ? esc(x.due_label) : x.status === "due" ? "Due now" : `${esc(x.due_label)} · ${fmtDate(x.due_date)}`;
-      return `<tr><td><b>${esc(x.label)}</b><div class="hint">${when}</div></td><td class="num">${esc(x.amount)}${x.kind === "maintenance" ? "/month" : ""}</td>
-        <td><span class="pill ${cls}">${lab}</span></td><td>${canPay ? `<button class="btn ${x.status === "due" ? "btn-primary" : "btn-ghost"} btn-small" type="button" data-pay="${x.id}">${x.kind === "maintenance" ? "Start monthly plan" : x.status === "due" ? "Pay now" : "Pay early"}</button>` : ""}</td></tr>`;
-    }).join("");
-    const maint = p.items.find((x) => x.kind === "maintenance");
-    const terms = (S.recap && S.recap.terms) || [];
-    return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your payment schedule</h2>
-      <p class="lead">Based on the agreement you signed. ${p.due_now_cents ? "The first payment is due now." : ""}</p>
-      <div class="tablewrap"><table class="pay-t"><tbody>${rows}</tbody></table></div>
-      ${maint && maint.status === "waiting" ? `<p class="hint">Monthly maintenance (${esc(maint.amount)}/month) does not start until your initial credentialing project is complete. We'll let you know before the first monthly charge.</p>` : ""}
-      ${p.stripe_enabled ? `<p class="hint">🔒 Payments are processed securely by Stripe in a new tab. We never see or store your card number.</p>`
-        : `<div class="callout"><b>Online payment setup is coming soon.</b> Your CHS team will send you payment instructions. Nothing is due through this page yet.</div>`}
-      ${terms.length ? `<details class="terms"><summary>Payment terms</summary><ul>${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}
-    </div>`;
-  }
-  async function startPay(btn) {
-    btn.disabled = true;
-    const w = window.open("", "_blank");
-    try {
-      const d = await api("POST", `/payments/${encodeURIComponent(btn.dataset.pay)}/checkout`, {});
-      if (w) w.location.href = d.url; else location.href = d.url;
-      toast("The secure payment page opened in a new tab.");
-    } catch (e) { if (w) w.close(); toast(e.message); } finally { btn.disabled = false; }
-  }
+  // ----------------------------------------------------------------- invoice & payment section (shared component; quick-pay option)
+  const paySection = () => KUI.paySection(S, { project: "credentialing project" });
+  const startPay = (btn) => KUI.startPay(btn, api, toast);
 
   // ----------------------------------------------------------------- lookups (ZIP, address check, NPI search)
-  const zipTimers = {};
-  function zipAutofill(path, value) {
-    const z = (value || "").replace(/\D/g, "").slice(0, 5);
-    if (z.length !== 5) return;
-    const base = path.replace(/\.(home_)?zip$/, ""), home = /\.home_zip$/.test(path);
-    clearTimeout(zipTimers[path]);
-    zipTimers[path] = setTimeout(async () => {
-      try {
-        const d = await api("GET", `/zip/${z}`);
-        if (d.result !== "found") return;
-        const cityP = home ? `${base}.home_city` : `${base}.city`, stP = home ? `${base}.home_state` : `${base}.state`;
-        let changed = false;
-        if (!get(cityP)) { set(cityP, d.city); changed = true; }
-        if (!get(stP)) { set(stP, d.state); changed = true; }
-        if (/^locations\.\d+$/.test(base) && !get(`${base}.county`) && d.county) { set(`${base}.county`, d.county); changed = true; }
-        if (changed) { dirty = true; await saveNow(); render(true); toast(`📍 ${d.city}, ${d.state}${d.county ? " · " + d.county + " County" : ""} (from the ZIP)`); }
-      } catch { /* lookup is a convenience only */ }
-    }, 350);
-  }
-  async function verifyAddress(btn) {
-    const pre = btn.dataset.verify, out = document.getElementById("verify-" + fid(pre));
-    const q = { street1: get(pre + ".street1") || "", street2: get(pre + ".street2") || "", city: get(pre + ".city") || "", state: get(pre + ".state") || "", zip: get(pre + ".zip") || "" };
-    if ((q.street1 || "").length < 4) return toast("Enter the street address first.");
-    btn.disabled = true; if (out) out.textContent = "Checking…";
-    try {
-      const d = await api("POST", "/address-verify", q);
-      if (d.result !== "found") { if (out) out.innerHTML = d.result === "not_found" ? "We couldn't match that address. Please double-check it (no PO boxes for practice locations)." : "Address check is unavailable right now; you can continue."; return; }
-      verifyAddress.last = { pre, d };
-      const line = `${d.street1}${d.street2 ? ", " + d.street2 : ""}, ${d.city}, ${d.state} ${d.zip}${d.county ? " · " + d.county + " County" : ""}`;
-      if (out) out.innerHTML = `<div class="suggest-box">✓ ${esc(d.source)} match: <b>${esc(line)}</b> <button class="btn btn-ghost btn-small" type="button" data-useaddr="1">Use this</button></div>`;
-    } catch (e) { if (out) out.textContent = e.message; } finally { btn.disabled = false; }
-  }
-  async function useAddress() {
-    const v = verifyAddress.last; if (!v) return;
-    const { pre, d } = v;
-    ["street1", "street2", "city", "state", "zip"].forEach((k) => { if (d[k]) set(`${pre}.${k}`, d[k]); });
-    if (/^locations\.\d+$/.test(pre) && d.county) set(`${pre}.county`, d.county);
-    dirty = true; await saveNow(); render(true); toast("Address updated.");
-  }
+  const LCTX = { api: (m, p, b) => api(m, p, b), get: (p) => get(p), set: (p, v) => set(p, v), save: async () => { dirty = true; await saveNow(); },
+    render: (k) => render(k), toast: (m) => toast(m), fid: (p) => fid(p), countyPath: (base) => (/^locations\.\d+$/.test(base) ? `${base}.county` : null) };
+  const zipAutofill = (path, value) => KUI.zipAutofill(LCTX, path, value);
+  const verifyAddress = (btn) => KUI.verifyAddress(LCTX, btn);
+  const useAddress = () => KUI.useAddress(LCTX);
   async function npiFind(btn) {
     const which = btn.dataset.npifind, box = document.getElementById("npifind-" + which);
     if (!box) return;
@@ -733,7 +642,8 @@
     }
     if (t.dataset.roster) { set("providers.roster", t.dataset.roster === "Y"); dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
-    if (t.dataset.pay) return startPay(t);
+    if (t.dataset.pay || t.dataset.payfull) return startPay(t);
+    if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }
     if (t.dataset.verify) return verifyAddress(t);
     if (t.dataset.useaddr) return useAddress();
     if (t.dataset.npifind) return npiFind(t);

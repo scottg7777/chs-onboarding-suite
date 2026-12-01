@@ -36,6 +36,8 @@ def _startup() -> None:
     # The sub-apps never receive lifespan events through the dispatcher, so run their startup work here.
     rcm_main.db.init()
     cred_main.db.init()
+    rcm_main.KB.init()
+    cred_main.KB.init()
 
 
 @landing.middleware("http")

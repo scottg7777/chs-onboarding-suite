@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS rcm_locations (         -- Primary Facility Address, 
   seq INTEGER NOT NULL,                            -- 1 = primary facility
   street1 TEXT, street2 TEXT, city TEXT, state TEXT, zip TEXT,
   group_npi TEXT,                                  -- 10 digits (Luhn) or N/A
+  county TEXT,                                     -- filled from the ZIP / address check (optional)
   UNIQUE (submission_id, seq)
 );
 
@@ -230,6 +231,10 @@ def init() -> None:
         for stmt in ddl.split(";"):
             if stmt.strip():
                 c.execute(stmt)
+        if not IS_PG:   # columns added after the first release (existing rows keep their data)
+            have = {r[1] for r in c.execute("PRAGMA table_info(rcm_locations)").fetchall()}
+            if "county" not in have:
+                c.execute("ALTER TABLE rcm_locations ADD COLUMN county TEXT")
     if not IS_PG:
         try:
             os.chmod(SQLITE_PATH, 0o600)

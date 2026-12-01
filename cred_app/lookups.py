@@ -213,3 +213,35 @@ def npi_search(first: str, last: str, state: str, org: str = "") -> dict:
         out.append({"npi": str(x.get("number") or ""), "name": name.title(), "credential": (bi.get("credential") or "").replace(".", ""),
                     "taxonomy": tx.get("desc") or "", "city": (loc.get("city") or "").title(), "state": loc.get("state") or ""})
     return _put(key, {"result": "found" if out else "not_found", "results": out})
+
+
+def npi_detail(npi: str) -> dict:
+    """One NPI from the public NPPES registry, shaped for prefill (name, taxonomy, license, location / mailing address)."""
+    if not re.fullmatch(r"\d{10}", npi or ""):
+        return {"result": "invalid"}
+    hit = _cached("npi:" + npi)
+    if hit:
+        return hit
+    try:
+        with httpx.Client(timeout=10, headers=UA) as c:
+            res = c.get("https://npiregistry.cms.hhs.gov/api/", params={"version": "2.1", "number": npi}).json().get("results") or []
+    except Exception:  # noqa: BLE001
+        return {"result": "error"}
+    if not res:
+        return {"result": "not_found"}
+    x = res[0]
+    bi = x.get("basic") or {}
+    name = bi.get("organization_name") or " ".join(v for v in (bi.get("first_name"), bi.get("last_name")) if v)
+    tx = next((t for t in (x.get("taxonomies") or []) if t.get("primary")), (x.get("taxonomies") or [{}])[0] if x.get("taxonomies") else {})
+    loc = next((a for a in (x.get("addresses") or []) if a.get("address_purpose") == "LOCATION"), {})
+    mail = next((a for a in (x.get("addresses") or []) if a.get("address_purpose") == "MAILING"), {})
+    addr = lambda a: {"street1": tc(a.get("address_1") or ""), "street2": tc(a.get("address_2") or ""), "city": tc(a.get("city") or ""),
+                      "state": a.get("state") or "", "zip": (a.get("postal_code") or "")[:5], "phone": a.get("telephone_number") or "",
+                      "fax": a.get("fax_number") or ""} if a else {}
+    out = {"result": "found" if bi.get("status", "A") == "A" else "inactive", "name": name[:150],
+           "enumeration_type": "NPI-2" if x.get("enumeration_type") == "NPI-2" else "NPI-1",
+           "taxonomy": " ".join(v for v in (tx.get("code"), tx.get("desc")) if v)[:150], "taxonomy_desc": tx.get("desc") or "",
+           "first": bi.get("first_name") or "", "last": bi.get("last_name") or "", "credential": (bi.get("credential") or "").replace(".", ""),
+           "organization_name": bi.get("organization_name") or "", "license_state": tx.get("state") or "", "license_number": tx.get("license") or "",
+           "location": addr(loc), "mailing": addr(mail)}
+    return _put("npi:" + npi, out)
