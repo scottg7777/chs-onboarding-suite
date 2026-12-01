@@ -36,5 +36,15 @@ services:
         sync: false
       - key: RCM_SYNC_TOKEN          # bearer token for rcm_sync.py / provision_from_closed_won.py (rcm-onboarding/.secrets/admin.env)
         sync: false
+      - key: STRIPE_SECRET_KEY       # optional; sk_test_... for test mode. Without it the payment section shows "coming soon"
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY  # optional (pk_test_...); reserved for embedded Stripe elements, not needed for Checkout
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET   # optional (whsec_...); endpoint https://<host>/cred/api/stripe/webhook
+        sync: false
+      - key: USPS_CLIENT_ID          # optional USPS Addresses API v3 (OAuth); without it the free US Census geocoder is used
+        sync: false
+      - key: USPS_CLIENT_SECRET
+        sync: false
       - key: CRED_SYNC_TOKEN         # bearer token for cred_sync.py / provision_cred_from_closed_won.py (cred-implementation/.secrets/admin.env)
         sync: false

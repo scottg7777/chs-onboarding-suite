@@ -3,7 +3,7 @@
   /            shared admin landing page (one password signs in to both admins)
   /admin       same landing page
   /rcm/...     RCM Onboarding   (rcm_app; wizard links /rcm/f/<token>, admin /rcm/admin, sync /rcm/api/sync/*)
-  /cred/...    Cred Implementation (cred_app; wizard links /cred/f/<token>, admin /cred/admin, sync /cred/api/sync/*)
+  /cred/...    Credentialing Kickoff (cred_app; wizard links /cred/f/<token>, admin /cred/admin, sync /cred/api/sync/*)
   /healthz     health check for Render
 
 Each sub-app is unchanged inside: the dispatcher strips its prefix before handing the request over, and each app adds

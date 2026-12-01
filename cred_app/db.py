@@ -1,4 +1,4 @@
-"""SQLite storage for Cred Implementation (var/cred_implementation.db; /var/data on Render).
+"""SQLite storage for Credentialing Kickoff (var/cred_implementation.db; /var/data on Render).
 
 Normalized schema. Field values are never written to logs. No password of any kind has a column.
 Highly sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account numbers) live only in
@@ -21,7 +21,7 @@ CUSTOMERS_DB = os.environ.get("CUSTOMERS_DB", "/workspace/customer-sat/customers
 _lock = threading.Lock()
 
 SCHEMA = """
--- One row per Cred Implementation form (group questionnaire). Single-value answers + internal scope fields.
+-- One row per Credentialing Kickoff form (group questionnaire). Single-value answers + internal scope fields.
 CREATE TABLE IF NOT EXISTS cred_submissions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   token TEXT UNIQUE NOT NULL,                  -- private save/resume link secret (256-bit), never logged
@@ -222,12 +222,50 @@ CREATE TABLE IF NOT EXISTS cred_hubspot_deals (    -- HubSpot deal id -> form, s
   deal_id INTEGER, source TEXT, created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cred_deal_recap (       -- signed Qwilr proposal recap pushed from the box (POST /api/sync/deal-recap)
+  submission_id INTEGER PRIMARY KEY REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  deal_id INTEGER, hubspot_deal_id TEXT, proposal_name TEXT,
+  summary TEXT,                                    -- concise executive summary (customer-facing)
+  goals_json TEXT, special_notes_json TEXT,        -- lists of short strings (customer-facing)
+  start_date TEXT, provider_count INTEGER, payer_count INTEGER, location TEXT,
+  line_items_json TEXT,                            -- [{name, qty, unit_price, line_total, billing}] sold items only (qty > 0)
+  one_time_total REAL, recurring_monthly REAL,
+  payment_terms_json TEXT, terms_text_json TEXT,   -- parsed Qwilr terms; customer-facing term sentences
+  accepted INTEGER NOT NULL DEFAULT 0, accepted_at TEXT,
+  published INTEGER NOT NULL DEFAULT 0,            -- 1 = recap + payments visible to the customer; 0 = admin preview only
+  schedule_notes_json TEXT,
+  customer_confirmed TEXT, customer_correction TEXT, confirmed_at TEXT,   -- "Did we get this right?" (Y/N + note)
+  source TEXT, pushed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cred_payments (         -- invoice schedule built from the Qwilr terms; Stripe ids only, never card data
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, kind TEXT NOT NULL,        -- one_time | maintenance
+  label TEXT NOT NULL, amount_cents INTEGER NOT NULL, currency TEXT NOT NULL DEFAULT 'usd',
+  due_rule TEXT, due_date TEXT, due_label TEXT,
+  status TEXT NOT NULL,                            -- due | scheduled | pending | paid | waiting | active | cancelled
+  stripe_session_id TEXT, stripe_payment_intent TEXT, stripe_subscription_id TEXT,
+  paid_at TEXT, paid_via TEXT, note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cred_billing (          -- per-form billing state
+  submission_id INTEGER PRIMARY KEY REFERENCES cred_submissions(id) ON DELETE CASCADE,
+  project_completed_at TEXT, project_completed_by TEXT,
+  stripe_customer_id TEXT, stripe_payment_method TEXT, updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cred_stripe_events (    -- webhook idempotency (event ids only)
+  event_id TEXT PRIMARY KEY, type TEXT, received_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cred_meta (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE INDEX IF NOT EXISTS ix_ctasks_sub ON cred_tasks(submission_id);
 CREATE INDEX IF NOT EXISTS ix_caudit_sub ON cred_audit(submission_id);
 CREATE INDEX IF NOT EXISTS ix_cenr_sub ON cred_enrollments(submission_id);
 CREATE INDEX IF NOT EXISTS ix_clinks_deal ON cred_customer_links(deal_id);
+CREATE INDEX IF NOT EXISTS ix_cpay_sub ON cred_payments(submission_id);
 """
 
 

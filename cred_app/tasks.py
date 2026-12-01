@@ -1,4 +1,4 @@
-"""Generates the Credentialing implementation task list from a submitted Cred Implementation form.
+"""Generates the Credentialing implementation task list from a submitted Credentialing Kickoff form.
 
 Receiving and verifying the form is the first credentialing step (kickoff template CR-01, milestone M4
 "Credentialing Project in Progress"). Tasks map to kickoff rows CR-01..CR-11 and CM-01 (M7 "Credentialing
@@ -21,7 +21,7 @@ M4, M7 = "M4 Credentialing Project in Progress", "M7 Credentialing Maintenance A
 PM, CM, CS, CU, RM = "Project Manager", "Credentialing Manager", "Credentialing Specialist/AM", "Customer", "RCM Manager"
 DUR = {"medicare": 45, "medicaid": 60, "commercial": 65, "add_to_contract": 45, "workers_comp": 30}
 CHECKLIST = [  # key, label  (order = project_checklist.ord)
-    ("cred_form_received", "Cred Implementation form received & verified"),
+    ("cred_form_received", "Credentialing Kickoff form received & verified"),
     ("cred_group_docs", "Group documents verified (IRS letter/TIN, W-9, DBA, license, COIs, EFT, locations)"),
     ("cred_provider_files", "Provider files complete (licenses, DEA, board, malpractice, CV)"),
     ("cred_caqh", "CAQH profiles current, attested, PPS access granted"),
@@ -88,7 +88,7 @@ def generate(a: dict, payers: list[dict], scope: dict, received: dt.date, upload
     group_docs: list[str] = []
 
     # ------------------------------------------------------------ Intake & group documents
-    add(_t("CRED-01", "Cred Implementation form received & verified (all answers complete, uploads open, no blanks)", "Intake", CS,
+    add(_t("CRED-01", "Credentialing Kickoff form received & verified (all answers complete, uploads open, no blanks)", "Intake", CS,
            "", 2, ck="cred_form_received", ref="CR-01", rule="Always", status="In Progress",
            notes=f"Form received {received:%m-%d-%Y}. Situation: {LABELS.get(sit, sit or '?')}."))
     excl_txt = ", ".join(sorted(excluded)) or "none"

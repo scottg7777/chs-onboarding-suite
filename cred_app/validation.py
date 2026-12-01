@@ -1,4 +1,4 @@
-"""Server-side validation for the Cred Implementation form. Single source of truth for required fields:
+"""Server-side validation for the Credentialing Kickoff form. Single source of truth for required fields:
 the wizard asks the server for errors after every save, so rules are not duplicated in JavaScript.
 
 Sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account numbers) never appear in the
@@ -55,9 +55,12 @@ CREDENTIALS = ["MD", "DO", "DPM", "DDS", "DMD", "OD", "DC", "PhD", "PsyD", "NP",
 SECURE_KINDS = {"tin": "TIN / EIN", "ssn": "SSN", "dob": "Date of birth", "home_street": "Home street address",
                 "routing": "Bank routing number", "account": "Bank account number"}
 # step numbers in the wizard (0 welcome, 1..7 sections, 8 review, 9 submitted)
-STEP_OF_PREFIX = [("contact.", 1), ("situation.", 1), ("business.", 2), ("uploads.ein_letter", 2), ("uploads.dba_proof", 2),
-                  ("uploads.business_license", 2), ("owners.", 3), ("signer.", 3), ("office_manager.", 3),
-                  ("practice.", 4), ("locations.", 4), ("uploads.lease", 4), ("uploads.w9", 4), ("uploads.address_file", 4),
+# Section ids are stable (stored in current_step); the wizard shows them easiest-first: 1, 4, 7, 2, 3, 5, 6.
+# The group NPI is asked in section 1 (so its NPPES lookup can prefill the practice address); the W-9 sits with the TIN in 2.
+STEP_OF_PREFIX = [("contact.", 1), ("situation.", 1), ("business.npi_status", 1), ("business.type2_npi", 1), ("business.", 2),
+                  ("uploads.ein_letter", 2), ("uploads.dba_proof", 2), ("uploads.business_license", 2), ("uploads.w9", 2),
+                  ("owners.", 3), ("signer.", 3), ("office_manager.", 3),
+                  ("practice.", 4), ("locations.", 4), ("uploads.lease", 4), ("uploads.address_file", 4),
                   ("coverage.", 5), ("banking.", 5), ("uploads.clia_cert", 5), ("uploads.gl_coi", 5), ("uploads.wc_coi", 5),
                   ("uploads.eft_doc", 5), ("providers.", 6), ("uploads.provider_", 6), ("payers.", 7)]
 MAX_PROVIDERS = 15
@@ -431,7 +434,8 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
 
     # ---- 7 Payers
     sel = (py.get("selected") or {}) if isinstance(py.get("selected"), dict) else {}
-    if not sel and not (py.get("other") or "").strip():
+    other = (py.get("other") or "").strip()
+    if not sel and (not other or is_na(other)):
         e["payers.selected"] = "Pick the insurance plans you want to be enrolled with (or list them under Other)."
     for k, p in sel.items():
         if isinstance(p, dict) and p.get("in_network") not in CHOICES["payer.in_network"]:

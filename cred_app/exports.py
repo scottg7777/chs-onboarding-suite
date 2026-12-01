@@ -1,4 +1,4 @@
-"""XLSX/CSV builders for Cred Implementation.
+"""XLSX/CSV builders for Credentialing Kickoff.
 
 Sensitive values (TIN, SSNs, DOBs, owner home street, bank routing/account numbers) are ONLY ever written as their
 masks (last 4); exports never decrypt anything. No password field exists anywhere.
@@ -91,7 +91,7 @@ def _tasks_sheet(ws, b: dict):
     r, tasks = b["row"], b["tasks"]
     od, eff = _d(r["opening_date"]), _d(r["earliest_all_effective"])
     _title(ws, f"Credentialing Implementation Task List - {_practice(r)}",
-           "Generated from the Cred Implementation form (kickoff CR-01, M4 Credentialing Project in Progress -> M7 Credentialing "
+           "Generated from the Credentialing Kickoff form (kickoff CR-01, M4 Credentialing Project in Progress -> M7 Credentialing "
            "Maintenance Active). Durations are business days (Mon-Fri, US federal holidays skipped).")
     if r["opening_risk"]:
         ws["A3"] = (f"OPENING-DATE RISK: practice opens {od:%m-%d-%Y}" if od else "OPENING-DATE RISK") + \
@@ -208,7 +208,7 @@ def submission_xlsx(b: dict) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Group"
-    _title(ws, f"Cred Implementation - {_practice(r)}", "Sensitive values are masked (last 4). Reveal is admin-only in the app and audit-logged.")
+    _title(ws, f"Credentialing Kickoff - {_practice(r)}", "Sensitive values are masked (last 4). Reveal is admin-only in the app and audit-logged.")
     ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 38, 80
     co, si, bu, pr, cv, bk, sg, om = (a[k] for k in ("contact", "situation", "business", "practice", "coverage", "banking", "signer", "office_manager"))
     addr = lambda d: ", ".join(x for x in (d.get("street1"), d.get("street2"), d.get("city"), d.get("state"), d.get("zip")) if x)

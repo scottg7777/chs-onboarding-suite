@@ -6,7 +6,7 @@ One Render web service that serves both CHS onboarding apps (replaces the two se
 |---|---|
 | `/` and `/admin` | Shared admin landing page: one password signs in to both admins |
 | `/rcm/...` | RCM Onboarding: wizard links `/rcm/f/<token>`, admin `/rcm/admin`, sync API `/rcm/api/sync/*` |
-| `/cred/...` | Cred Implementation: wizard links `/cred/f/<token>`, admin `/cred/admin`, sync API `/cred/api/sync/*` |
+| `/cred/...` | Credentialing Kickoff (formerly Cred Implementation; URLs unchanged): wizard links `/cred/f/<token>`, admin `/cred/admin`, sync API `/cred/api/sync/*` |
 | `/f/<token>` | Prefix-less wizard link: 302 to whichever app issued the token |
 | `/healthz` | Render health check |
 
@@ -60,3 +60,38 @@ Used by `/workspace/customer-sat/pending_cw_onboarding.py` (HubSpot "Pending CW:
   them in place (`PUT /cred/api/f/{token}/clarifications`, autosaves). Admin: "Info still needed" tab lists all questions,
   answers and status. Box pull: `GET /cred/api/sync/clarifications?deal_id=` (bearer SYNC_TOKEN).
 - Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_pending_cw.py` (synthetic, deletes what it creates).
+
+## Credentialing Kickoff updates (2026-11-30)
+"Cred Implementation" is now **Credentialing Kickoff** in every user-facing text. URLs (`/cred/...`), table names, env vars and
+the SQLite file name are unchanged, so existing links keep working.
+- **Order and click boxes**: sections are shown easiest-first (About you → Practice & locations → Insurance plans → Business
+  identity → Owners → Insurance & banking → Providers). Section ids (stored in `current_step`) and every answer's field key are
+  unchanged, so in-progress forms resume where they were and keep all answers. Optional "N/A" text questions are Yes/No click
+  boxes (No stores `N/A`, as before); entity type and the roster question are click boxes too. The group NPI is asked in
+  section 1 so its registry lookup can prefill the practice. Big completion bar with % and one dot per section (click to jump).
+- **Recap**: the welcome page starts with "Here's what we heard from you" (summary, goals, start date, providers, payers,
+  location, special notes, what's included) and a Yes / Not quite confirmation (`PUT /cred/api/f/{token}/recap-confirm`).
+- **Lookups** (server-side; page CSP unchanged): ZIP → city/state/county (zippopotam.us + FCC Area API), "Check address"
+  (USPS Addresses API v3 if `USPS_CLIENT_ID`/`USPS_CLIENT_SECRET` are set, else the free US Census geocoder; fills county),
+  NPI Registry: group NPI fills legal name, specialty, phone, fax, primary location; provider NPI also fills the first state
+  license; "Don't know the NPI?" search by name + state. Not used for owner home streets (encrypted, never sent out).
+- **Recap + payments sync**: `POST /cred/api/sync/deal-recap` (bearer `CRED_SYNC_TOKEN`; by `deal_id` or `hubspot_deal_id`;
+  `publish` true/false) stores the signed Qwilr recap and builds the schedule; `GET /cred/api/sync/payments?deal_id=`.
+  Box side: `/workspace/customer-sat/suite_recap.py`, run by `pending_cw_onboarding.py` after provisioning and via
+  `pending_cw_onboarding.py --push-recap [GMAIL_ID|DEAL_ID] [--publish auto|yes|no]` (auto = visible to the customer only when
+  the Qwilr page shows the proposal accepted; otherwise an admin-only preview).
+- **Schedule rules**: first installment due immediately; the rest per the Qwilr payment plan from the signing date (e.g. 50%
+  now + 50% in 90 days); with no plan, 100% now. Monthly maintenance starts only when an admin clicks **Mark project complete**
+  (a proposal date like "six months after acceptance" is recorded as a schedule note). Unpaid rows are updated in place on
+  re-push (stable ids); once anything is paid the schedule is locked unless an admin clicks Rebuild (paid rows are kept).
+- **Stripe** (optional, server-side REST, no SDK): `STRIPE_SECRET_KEY` (sk_test_… works), `STRIPE_WEBHOOK_SECRET`,
+  `STRIPE_PUBLISHABLE_KEY` (reserved). Pay → Stripe Checkout (mode=payment, inline price_data, card saved for later with
+  `setup_future_usage=off_session`), opened in a new tab; the form token is never sent to Stripe. Return page
+  `/cred/pay/return?session_id=` confirms the session with Stripe; webhook `/cred/api/stripe/webhook` (events:
+  checkout.session.completed / async_payment_succeeded, customer.subscription.updated / deleted, invoice.paid /
+  payment_failed) is signature-verified and idempotent. Mark project complete → starts a monthly Subscription on the saved
+  card (creates one Product), or offers "Start monthly plan" (Checkout, mode=subscription). Admin can record offline payments.
+  Without a key, nothing calls Stripe and the customer sees "Online payment setup is coming soon".
+- Admin: "Recap & payments" tab (recap, terms, schedule/status, publish/hide, rebuild, mark paid offline, mark project complete).
+- Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_kickoff.py` (synthetic; the webhook test runs
+  when `STRIPE_WEBHOOK_SECRET_FOR_TESTS` equals the local server's `STRIPE_WEBHOOK_SECRET`).

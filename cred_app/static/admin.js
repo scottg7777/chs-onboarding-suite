@@ -1,4 +1,4 @@
-/* Cred Implementation admin. Sensitive values arrive only as masks; "Reveal" fetches one value at a time (audit-logged). */
+/* Credentialing Kickoff admin. Sensitive values arrive only as masks; "Reveal" fetches one value at a time (audit-logged). */
 (() => {
   "use strict";
   const $ = (s, r = document) => r.querySelector(s);
@@ -57,7 +57,7 @@
     if (s.opening_risk) html += `<div class="risk-banner">⚠️ Opening-date risk: practice opens ${md(s.opening_date)}, all enrollments expected effective ${md(s.earliest_all_effective)}. See task CRED-00.</div>`;
     html += `<div class="kpis"><div class="kpi"><b>${tasks.length}</b><span>tasks</span></div><div class="kpi"><b>${open}</b><span>open</span></div><div class="kpi"><b>${cust}</b><span>waiting on customer</span></div>
       <div class="kpi"><b>${inf.total}</b><span>info still needed</span></div><div class="kpi"><b>${s.enrollments_approved}/${s.enrollments_total}</b><span>enrollments approved</span></div><div class="kpi"><b>${md(s.earliest_all_effective)}</b><span>all effective (plan)</span></div></div>`;
-    const tabs = [["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["audit", "Audit"]];
+    const tabs = [["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]];
     html += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
     if (tab === "tasks") {
       if (!tasks.length) html += `<p class="muted">The task list is generated when the customer submits the form.</p>`;
@@ -124,11 +124,42 @@
         <div class="btn-row"><button class="btn btn-primary btn-small" data-act="link" type="button">Save link</button>${l ? '<button class="btn btn-ghost btn-small" data-act="unlink" type="button">Unlink</button>' : ""}</div>
         <p class="hint">customers.db is read-only here; the box sync writes M4/M7, checklist and notes into the customer's Credentialing project.</p>`;
       setTimeout(loadLinkOptions, 0);
+    } else if (tab === "billing") {
+      html += billingTab(d.billing || {});
     } else {
       html += `<table class="tasks"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>${d.audit.map((x) => `<tr><td>${local(x.at)}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.detail)}</td></tr>`).join("")}</tbody></table>`;
     }
     $("#detail").innerHTML = html;
     $("#detail").classList.remove("hidden");
+  }
+  const usd = (v) => v == null ? "—" : "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  function billingTab(b) {
+    const r = b.recap, pays = b.payments || [], bill = b.billing || {};
+    const stripe = b.stripe_mode === "off" ? '<span class="pill warn">Stripe not configured: customers see "payment setup coming soon"</span>'
+      : `<span class="pill ok">Stripe ${esc(b.stripe_mode)} mode</span>${b.webhook_configured ? "" : ' <span class="pill bad">webhook secret missing</span>'}`;
+    if (!r) return `<p class="muted">No signed Qwilr proposal recap has been pushed for this form yet (box: <code>pending_cw_onboarding.py --push-recap</code>).</p><p>${stripe}</p>`;
+    const st = { due: "bad", scheduled: "warn", paid: "ok", active: "ok", waiting: "", cancelled: "" };
+    let h = `<div class="recap-admin"><div class="toolbar"><h3 class="grow">Signed proposal recap ${r.published ? '<span class="pill ok">visible to customer</span>' : '<span class="pill warn">admin preview only: not shown to the customer</span>'}</h3>
+      <span class="spacer"></span>${r.published ? '<button class="btn btn-ghost btn-small" data-act="unpublish" type="button">Hide from customer</button>' : '<button class="btn btn-teal btn-small" data-act="publish" type="button">Publish to customer</button>'}</div>
+      <p>${stripe} ${r.accepted ? `<span class="pill ok">Qwilr accepted ${md(r.accepted_at)}</span>` : '<span class="pill warn">Qwilr page not marked accepted</span>'}</p>
+      ${kv([["Proposal", r.proposal_name], ["Deal", `${r.deal_id || "—"}${r.hubspot_deal_id ? " · HubSpot " + r.hubspot_deal_id : ""}`], ["Summary", r.summary], ["Goals", (r.goals || []).join("\n")],
+        ["Special notes", (r.special_notes || []).join("\n")], ["Start date", md(r.start_date)], ["Providers", r.provider_count], ["Payers / provider", r.payer_count], ["Location", r.location],
+        ["Sold (qty > 0)", (r.line_items || []).map((x) => `${x.name} × ${x.qty}: ${usd(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}`).join("\n")],
+        ["One-time / monthly", `${usd(r.one_time_total)} one-time · ${usd(r.recurring_monthly)}/month`], ["Payment terms", (r.terms || []).join("\n")],
+        ["Customer: did we get this right?", r.customer_confirmed ? (r.customer_confirmed === "Y" ? "Yes" : "Not quite: " + (r.customer_correction || "")) + ` (${local(r.confirmed_at)})` : "Not answered yet"],
+        ["Pushed", `${local(r.pushed_at)} · ${r.source || ""}`]])}</div>`;
+    h += `<div class="toolbar mt"><h3 class="grow">Payment schedule</h3><span class="spacer"></span>
+      ${bill.project_completed_at ? `<span class="pill ok">Project complete ${md(bill.project_completed_at)}</span><button class="btn btn-ghost btn-small" data-act="uncomplete" type="button">Undo complete</button>`
+        : '<button class="btn btn-teal btn-small" data-act="complete" type="button">Mark project complete (starts maintenance)</button>'}
+      <button class="btn btn-ghost btn-small" data-act="rebuild" type="button">Rebuild from Qwilr terms</button></div>`;
+    h += pays.length ? `<div class="tablewrap"><table class="tasks"><thead><tr><th>#</th><th>Installment</th><th>Amount</th><th>Due</th><th>Status</th><th>Paid</th><th>Stripe</th><th></th></tr></thead><tbody>${pays.map((p) => `
+      <tr><td>${p.seq}</td><td>${esc(p.label)}<div class="rule">${esc(p.due_rule || "")}${p.note ? " · " + esc(p.note) : ""}</div></td><td>${esc(p.amount)}${p.kind === "maintenance" ? "/mo" : ""}</td>
+      <td>${p.due_date ? md(p.due_date) : esc(p.due_label || "")}</td><td><span class="pill ${st[p.status] || ""}">${esc(p.status)}</span></td><td>${p.paid_at ? local(p.paid_at) + " · " + esc(p.paid_via || "") : "—"}</td>
+      <td class="rule">${esc(p.stripe_subscription_id || p.stripe_payment_intent || (p.stripe_session_id ? "checkout started" : ""))}</td>
+      <td>${["paid", "active"].includes(p.status) ? (p.paid_via === "offline" ? `<button class="btn-link" data-unpaid="${p.id}" type="button">Undo</button>` : "") : `<button class="btn btn-ghost btn-small" data-markpaid="${p.id}" type="button">Mark paid (offline)</button>`}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">No installments.</p>';
+    if ((r.schedule_notes || []).length) h += `<div class="callout"><b>Schedule notes</b><ul>${r.schedule_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
+    h += `<p class="hint">First payment is due immediately; later installments follow the Qwilr terms from the signing date. Monthly maintenance starts only when you mark the project complete${bill.has_card ? " (the card saved at the first payment is charged automatically)" : ""}.</p>`;
+    return h;
   }
   async function loadLinkOptions() {
     const [sug, all] = await Promise.all([api("GET", `/cred/api/admin/submissions/${current.summary.id}/link-suggestions`), api("GET", "/cred/api/admin/customers")]);
@@ -179,6 +210,8 @@
         const span = document.querySelector(`[data-revealed="${CSS.escape(t.dataset.reveal)}"]`); if (span) span.textContent = r.value;
         t.remove(); setTimeout(() => { if (span && current) span.textContent = current.masks[r.path] || ""; }, 60000); return;
       }
+      if (t.dataset.markpaid) { const note = prompt("Record an offline payment (check / ACH outside Stripe). Optional note:", ""); if (note === null) return; current.billing = await api("POST", `/cred/api/admin/payments/${t.dataset.markpaid}/mark-paid`, { note }); return renderDetail(); }
+      if (t.dataset.unpaid) { if (!confirm("Undo this offline payment record?")) return; current.billing = await api("POST", `/cred/api/admin/payments/${t.dataset.unpaid}/mark-paid`, { undo: true }); return renderDetail(); }
       if (t.dataset.delnote) { if (!confirm("Delete this note?")) return; await api("DELETE", `/cred/api/admin/notes/${t.dataset.delnote}`); return openDetail(id); }
       if (t.id === "refresh") return loadList();
       if (t.id === "logout") { await api("POST", "/cred/api/admin/logout"); return showLogin(); }
@@ -192,6 +225,11 @@
         case "note": await api("POST", `/cred/api/admin/submissions/${id}/notes`, { date: $("#n-date").value, initials: $("#n-ini").value, note: $("#n-txt").value }); break;
         case "link": { const v = $("#lk-sel").value, deal = $("#lk-deal").value.trim(); await api("POST", `/cred/api/admin/submissions/${id}/link`, { customer_id: v ? +v : null, deal_id: deal ? +deal : null }); break; }
         case "unlink": await api("POST", `/cred/api/admin/submissions/${id}/link`, { customer_id: null }); break;
+        case "publish": if (!confirm("Show the proposal recap and payment schedule to the customer in their form?")) return; await api("POST", `/cred/api/admin/submissions/${id}/recap/publish`, { published: true }); tab = "billing"; break;
+        case "unpublish": await api("POST", `/cred/api/admin/submissions/${id}/recap/publish`, { published: false }); tab = "billing"; break;
+        case "rebuild": if (!confirm("Rebuild the unpaid installments from the Qwilr terms? Paid installments are kept.")) return; await api("POST", `/cred/api/admin/submissions/${id}/schedule/rebuild`); tab = "billing"; break;
+        case "complete": { if (!confirm("Mark the initial credentialing project complete? This starts the monthly maintenance billing.")) return; const r = await api("POST", `/cred/api/admin/submissions/${id}/project-complete`, {}); alert(r.result || "Done"); tab = "billing"; break; }
+        case "uncomplete": if (!confirm("Undo project complete?")) return; await api("POST", `/cred/api/admin/submissions/${id}/project-complete`, { undo: true }); tab = "billing"; break;
         default: return;
       }
       await openDetail(id); loadList();
