@@ -180,7 +180,7 @@ def sub_by_token(request: Request, token: str) -> dict:
         rate_ok(request, "miss")
         raise HTTPException(404, "This link isn't valid.")
     if dt.datetime.fromisoformat(row["expires_at"]) < now() and row["status"] == "draft":
-        raise HTTPException(410, "This link has expired. Please ask your Metolius Health contact for a fresh one.")
+        raise HTTPException(410, "This link has expired. Please ask your Continuant Healthcare Solutions contact for a fresh one.")
     return row
 
 
@@ -461,7 +461,7 @@ async def put_answers(request: Request, token: str):
     limit(request, "wizard")
     row = sub_by_token(request, token)
     if row["status"] != "draft":
-        raise HTTPException(409, "This form was already submitted. Contact your Metolius Health team to make changes.")
+        raise HTTPException(409, "This form was already submitted. Contact your Continuant Healthcare Solutions team to make changes.")
     body = await _json(request)
     a = body.get("answers") if isinstance(body.get("answers"), dict) else {}
     step = body.get("step") if isinstance(body.get("step"), int) and 0 <= body.get("step") <= 8 else None   # 8 = Locations, tax ID & documents

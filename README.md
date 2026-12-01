@@ -1,6 +1,6 @@
-# Metolius Health Onboarding Suite
+# Continuant Healthcare Solutions Onboarding Suite
 
-(Repo and Render service keep the original `chs-onboarding-suite` name; all customer-facing text and styling is Metolius Health.)
+(Repo and Render service keep the original `chs-onboarding-suite` name. Customer-facing text says Continuant Healthcare Solutions; visual styling — palette, type, and the double-wave mark — is unchanged.)
 
 One Render web service that serves both CHS onboarding apps (replaces the two separate services):
 
@@ -123,10 +123,11 @@ the SQLite file name are unchanged, so existing links keep working.
 - Tests: `STRIPE_WEBHOOK_SECRET_FOR_TESTS=... BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/` (adds
   `tests/test_quickpay_rcm.py`; synthetic, deletes what it creates).
 
-## Brand (Metolius Health)
+## Brand
 
 `suite/static/brand/` holds the brand layer used by every page (`/`, `/admin`, `/rcm/...`, `/cred/...`, the payment page):
-`brand.css` (loaded after each app's CSS; maps the apps' CSS variables onto the metoliushealth.com palette: forest ink #0B1F1A,
+`brand.css` (loaded after each app's CSS; maps the apps' CSS variables onto the existing forest-ink palette: forest ink #0B1F1A,
 cream #F5F1E8, turquoise #2DD4BF / #0E9B8A / #0A7064, emerald #10B981, gold #F2C879), self-hosted Onest (body) and
-IBM Plex Sans (headings) variable fonts (SIL OFL, from Google Fonts, so the CSP stays `font-src 'self'`), the double-wave
-mark (`mark.svg`, `logo.svg`), the favicon and the river image from metoliushealth.com.
+IBM Plex Sans (headings) variable fonts (SIL OFL, from Google Fonts, so the CSP stays `font-src 'self'`), and the double-wave
+mark (`mark.svg`, `logo.svg`), favicon and river image. The displayed wordmark is Continuant Healthcare Solutions, shortened
+to CHS in compact headers so it does not overflow on mobile.

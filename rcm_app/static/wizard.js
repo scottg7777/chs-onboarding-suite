@@ -137,9 +137,9 @@
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
       return `<div class="emoji">👋</div><p class="eyebrow">RCM Onboarding</p><h1>Welcome${who}!</h1>
-        <p class="lead">This form collects what Metolius Health needs to set up billing for your practice. Most questions are quick Yes/No clicks, and we start with the easiest ones.</p>
+        <p class="lead">This form collects what Continuant Healthcare Solutions needs to set up billing for your practice. Most questions are quick Yes/No clicks, and we start with the easiest ones.</p>
         ${KUI.recapPanel(S, { note: recapNote, providerLabel: "Providers" })}
-        <p>You do not have to finish in one sitting. Your answers save automatically, and you can come back any time with your private link below. Nothing is sent to Metolius Health until you click <b>Submit</b>.</p>
+        <p>You do not have to finish in one sitting. Your answers save automatically, and you can come back any time with your private link below. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
         <div class="callout privacy">${ORDER.length} short sections: ${ORDER.map((s) => STEPS[s]).join(", ")}. Have your TIN, NPIs, Medicare PTANs, W-9 and IRS EIN letter handy for the last one. Don't enter any patient information.</div>
         <span class="hipaa">🛡️ HIPAA-conscious · encrypted TIN · private uploads</span>`;
@@ -147,8 +147,8 @@
     1() {
       return `${eb(1)}<h1>About your group</h1>
         <p class="lead">Quick clicks first.</p>
-        ${chips("group.group_type", "Is this a brand new or established group?", [["brand_new", "Brand new group"], ["established_cred_billing", "Established, Metolius Health credentialing + billing"], ["established_billing_only", "Established, Metolius Health billing only"]])}
-        ${chips("group.pps_credentialing", "Is Metolius Health handling your credentialing too?", YN, { small: true, yn: true })}
+        ${chips("group.group_type", "Is this a brand new or established group?", [["brand_new", "Brand new group"], ["established_cred_billing", "Established, CHS credentialing + billing"], ["established_billing_only", "Established, CHS billing only"]])}
+        ${chips("group.pps_credentialing", "Is Continuant Healthcare Solutions handling your credentialing too?", YN, { small: true, yn: true })}
         ${chips("group.treats_medicare", "Will you treat Medicare patients?", YN, { small: true, yn: true })}
         ${chips("group.bills_facility_charges", "Do you bill facility charges?", YNU, { small: true })}
         ${chips("group.billing_npi_mode", "Do you bill charges under the group NPI, individual NPIs, or both?", [["group", "Group NPI"], ["individual", "Individual NPI"], ["both", "Both"]], { small: true })}
@@ -174,7 +174,7 @@
         ${uses === "Y" ? chips("systems.clearinghouse_access", "Do you have login access to your clearinghouse? (required before go-live)", YN, { small: true, yn: true })
           + text("systems.clearinghouse_name", "Which clearinghouse?", { list: "dl-ch" })
           + (get("systems.clearinghouse_access") === "Y" ? text("systems.clearinghouse_login_holder", "Who holds the clearinghouse login?", { ph: "Name and role, e.g. Jane Doe, office manager" }) : "")
-          + `<div class="secnote">🔐 <b>Please don't enter any usernames or passwords here.</b> Your Metolius Health team will set up secure access with the login holder at kickoff.</div>` : ""}
+          + `<div class="secnote">🔐 <b>Please don't enter any usernames or passwords here.</b> Your Continuant Healthcare Solutions team will set up secure access with the login holder at kickoff.</div>` : ""}
         ${uses === "N" ? `<div class="callout">No problem. Your RCM team will help you choose and set up a clearinghouse.</div>` : ""}
         ${text("systems.pm_emr", "Which practice management and/or EMR system do you use?", { list: "dl-ehr" })}
         <datalist id="dl-ehr">${(L.ehrs || []).map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
@@ -193,7 +193,7 @@
         ${get("billing.claims_timing") === "other" ? text("billing.claims_timing_other", "Describe your claims submission timing", { area: true, max: 500 }) : ""}
         ${yn("billing.procedure_summary", "Do you have a current standard billing procedure?", "Briefly describe it", { area: true, max: 5000, detailHint: "Who enters charges, how often, who works denials today.", noHint: "Got it. We'll set one up with you." })}
         <div class="sec-title">Your goals</div>
-        <p class="muted">What are the three most important things you want from this partnership with Metolius Health in the first 90 days?${R}</p>
+        <p class="muted">What are the three most important things you want from this partnership with Continuant Healthcare Solutions in the first 90 days?${R}</p>
         ${[0, 1, 2].map((i) => text(`billing.objectives.${i}`, `Objective ${i + 1}`, { max: 1000 })).join("")}`;
     },
     2() {
@@ -233,7 +233,7 @@
       const e = S.errors || {};
       const n = Object.keys(e).length;
       const g = A.group || {}, c = A.contacts || {}, sy = A.systems || {}, b = A.billing || {};
-      const lab = { brand_new: "Brand new group", established_cred_billing: "Established, Metolius Health credentialing + billing", established_billing_only: "Established, Metolius Health billing only", Y: "Yes", N: "No", U: "Not sure", group: "Group NPI", individual: "Individual NPI", both: "Both", daily: "Daily", weekly: "Weekly", other: "Other" };
+      const lab = { brand_new: "Brand new group", established_cred_billing: "Established, CHS credentialing + billing", established_billing_only: "Established, CHS billing only", Y: "Yes", N: "No", U: "Not sure", group: "Group NPI", individual: "Individual NPI", both: "Both", daily: "Daily", weekly: "Weekly", other: "Other" };
       const L2 = (v) => lab[v] || v || "—";
       const up = (k) => ((S.uploads || []).find((u) => u.kind === k) || {}).name || "—";
       const sec = (s, kv) => {
@@ -241,7 +241,7 @@
         return `<div class="review-sec"><div class="head"><h3>${STEPS[s]}</h3>${cnt ? `<span class="pill bad">${cnt} to fix</span>` : '<span class="pill ok">Complete</span>'}<button class="btn btn-ghost btn-small" type="button" data-goto="${s}">Edit</button></div><dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || "—")}</dd>`).join("")}</dl></div>`;
       };
       const blocks = {
-        1: [["Group", L2(g.group_type)], ["Metolius Health credentialing", L2(g.pps_credentialing)], ["Treats Medicare", L2(g.treats_medicare)], ["Facility charges", L2(g.bills_facility_charges)],
+        1: [["Group", L2(g.group_type)], ["CHS credentialing", L2(g.pps_credentialing)], ["Treats Medicare", L2(g.treats_medicare)], ["Facility charges", L2(g.bills_facility_charges)],
           ["Bills under", L2(g.billing_npi_mode)], ["Type 2 NPI", g.type2_npi], ["Legal name", g.legal_name], ["Specialty", g.specialty], ["Go-live date", fmtDate(g.go_live_date)],
           ["Primary billing contact", `${c.primary?.first || ""} ${c.primary?.last || ""} · ${c.primary?.email || ""} · ${c.primary?.phone || ""}`],
           ["Secondary billing contact", `${c.secondary?.first || ""} ${c.secondary?.last || ""} · ${c.secondary?.email || ""} · ${c.secondary?.phone || ""}`]],
@@ -256,7 +256,7 @@
           ["W-9", up("w9")], ["EIN / IRS letter", up("ein_letter")]],
       };
       return `<p class="eyebrow">Almost done</p><h1>Review &amp; submit</h1>
-        <p class="lead">Check your answers. Nothing is sent to Metolius Health until you click Submit.</p>
+        <p class="lead">Check your answers. Nothing is sent to Continuant Healthcare Solutions until you click Submit.</p>
         ${n ? `<div class="err-list"><b>${n} answer${n > 1 ? "s" : ""} still need attention</b> before you can submit. Use Edit to jump to each section.</div>` : ""}
         ${ORDER.map((s) => sec(s, blocks[s])).join("")}
         <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${n ? "disabled" : ""}>Submit</button></div>
@@ -265,7 +265,7 @@
     },
     7() {
       return `<div class="center"><div class="emoji">✅</div><h1>Thank you! Your RCM onboarding form is submitted.</h1>
-        <p class="lead">Your Metolius Health team will verify everything and walk through next steps and go-live timing with you at kickoff. We'll set up secure system access with your login holders then; please don't email passwords.</p>
+        <p class="lead">Your Continuant Healthcare Solutions team will verify everything and walk through next steps and go-live timing with you at kickoff. We'll set up secure system access with your login holders then; please don't email passwords.</p>
         <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p></div>
         ${KUI.paySection(S, { project: "RCM setup" })}`;
     },

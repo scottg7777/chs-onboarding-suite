@@ -21,12 +21,18 @@ def test_landing_health_and_prefix_redirects():
     c = client()
     for p in ("/", "/admin"):
         r = c.get(p)
-        assert r.status_code == 200 and "Metolius Health" in r.text and "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.status_code == 200 and "Continuant Healthcare Solutions" in r.text and "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert "Metolius Health" not in r.text and 'class="brand-short">CHS</span>' in r.text
     assert c.get("/healthz").json() == {"ok": True}
     r = c.get("/rcm")
     assert r.status_code == 308 and r.headers["location"].endswith("/rcm/")
     for p in ("/rcm/", "/rcm/admin", "/cred/", "/cred/admin", "/suite-static/landing.js", "/rcm/static/base.css"):
         assert c.get(p).status_code == 200, p
+        body = c.get(p).text
+        if p.endswith(".css") or p.endswith(".js"):
+            continue
+        assert "Metolius Health" not in body, p
+        assert "Continuant Healthcare Solutions" in body or ">CHS<" in body, p
     assert c.get("/rcm/api/admin/me").status_code == 401 and c.get("/cred/api/admin/me").status_code == 401
 
 

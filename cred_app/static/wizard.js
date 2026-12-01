@@ -228,18 +228,18 @@
   }
 
   // ----------------------------------------------------------------- steps
-  const editBanner = () => S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Metolius Health team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
+  const editBanner = () => S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Continuant Healthcare Solutions team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
   const views = {
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
       return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Credentialing Kickoff</p><h1>Welcome${who}!</h1>
-        <p class="lead">This form collects everything Metolius Health needs to enroll your group and providers with Medicare, Medicaid and commercial insurance plans.</p>
+        <p class="lead">This form collects everything Continuant Healthcare Solutions needs to enroll your group and providers with Medicare, Medicaid and commercial insurance plans.</p>
         ${recapPanel()}
         ${clarPanel()}
-        <p>We start with the quick, click-to-answer questions and save the paperwork for last. Most questions are a simple <b>Yes</b> or <b>No</b>. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Metolius Health until you click <b>Submit</b>, and you can still edit after submitting.</p>
+        <p>We start with the quick, click-to-answer questions and save the paperwork for last. Most questions are a simple <b>Yes</b> or <b>No</b>. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
         <div class="callout privacy"><b>Have these handy:</b> IRS EIN letter (CP575 or 147C), signed W-9, lease for each location, liability insurance certificates, a bank letter or voided check, and for each provider: license, DEA, malpractice certificate, CV, NPI and CAQH ID.</div>
-        <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites or your bank. When we need access, we'll ask you to grant it to Metolius Health directly.</div>
+        <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites or your bank. When we need access, we'll ask you to grant it to Continuant Healthcare Solutions directly.</div>
         <span class="hipaa">🛡️ SSNs, birth dates, TIN and bank numbers are encrypted · private uploads</span>`;
     },
     1() {
@@ -394,10 +394,10 @@
           <h4>CAQH ProView</h4>
           ${chips(p + ".caqh_status", "CAQH ProView profile", opt("provider.caqh_status"))}
           ${["active", "needs_update"].includes(r.caqh_status) ? `${text(p + ".caqh_id", "CAQH ID", { inputmode: "numeric", max: 9 })}
-            ${chips(p + ".caqh_access", "Has Metolius Health been granted access to this CAQH profile?", YN, { small: true })}
-            ${r.caqh_access === "N" ? text(p + ".caqh_login_holder", "Who holds the CAQH login?", { hint: "Just the person's name or role. Please don't send the password; we'll ask them to grant Metolius Health access." }) : ""}` : ""}
+            ${chips(p + ".caqh_access", "Has Continuant Healthcare Solutions been granted access to this CAQH profile?", YN, { small: true })}
+            ${r.caqh_access === "N" ? text(p + ".caqh_login_holder", "Who holds the CAQH login?", { hint: "Just the person's name or role. Please don't send the password; we'll ask them to grant Continuant Healthcare Solutions access." }) : ""}` : ""}
           <h4>Medicare</h4>
-          ${chips(p + ".pecos_access", "Can Metolius Health access this provider in PECOS (I&A surrogacy)?", opt("provider.pecos_access"), { small: true })}
+          ${chips(p + ".pecos_access", "Can Continuant Healthcare Solutions access this provider in PECOS (I&A surrogacy)?", opt("provider.pecos_access"), { small: true })}
           ${yn(p + ".medicare_ptan", "Does this provider already have a Medicare PTAN?", "Existing Medicare PTAN", { required: false })}
           <h4>Malpractice insurance</h4>
           ${yn(p + ".mal_carrier", "Does this provider have their own malpractice policy?", "Malpractice carrier", { noHint: "OK: we'll note they're covered under the group policy." })}
@@ -470,7 +470,7 @@
     },
     9() {
       return `<div class="center"><div class="emoji">✅</div><h1>Thank you! Your credentialing form is ${S.edit_count ? "updated" : "submitted"}.</h1>
-        <p class="lead">Your Metolius Health credentialing team will verify everything and start your enrollments. We'll contact you if anything else is needed. We will never ask you to email a password.</p>
+        <p class="lead">Your Continuant Healthcare Solutions credentialing team will verify everything and start your enrollments. We'll contact you if anything else is needed. We will never ask you to email a password.</p>
         <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p>
         <div class="btn-row center-row"><button class="btn btn-ghost" type="button" id="edit">Edit my answers</button></div>
         <p class="hint">Need to change something? Click Edit. Your changes are tracked and your team is notified when you resubmit.</p></div>

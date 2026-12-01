@@ -122,7 +122,7 @@ def build_schedule(recap: dict, anchor: dt.date, today: dt.date, project_label: 
     if monthly > 0:
         start_rule = next((x for x in items if x.get("kind") == "billing_start" and (x.get("applies_to") in (None, "", "recurring"))), None)
         if start_rule and start_rule.get("due") and "complet" not in str(start_rule.get("due")):
-            notes.append(f"The proposal says: \"{str(start_rule.get('text') or start_rule.get('due'))[:200]}\". Per Metolius Health policy, monthly maintenance "
+            notes.append(f"The proposal says: \"{str(start_rule.get('text') or start_rule.get('due'))[:200]}\". Per Continuant Healthcare Solutions policy, monthly maintenance "
                          "starts only when the initial project is marked complete, so the schedule uses project completion instead.")
         rows.append({"seq": len(rows) + 1, "kind": "maintenance", "label": maint_label, "amount_cents": monthly,
                      "due_rule": "on_project_complete", "due_date": None, "due_label": maint_wait,
@@ -265,7 +265,7 @@ def checkout_one_time(pay: dict, practice: str, email: str | None, success_url: 
     data = {"mode": "payment", "success_url": success_url, "cancel_url": cancel_url, "customer_creation": "always",
             "client_reference_id": f"{app}-{sub_id}-{pay['id']}",
             "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": pay["amount_cents"],
-                                                          "product_data": {"name": pay["label"][:120], "description": f"Metolius Health · {practice}"[:300]}}}],
+                                                          "product_data": {"name": pay["label"][:120], "description": f"Continuant Healthcare Solutions · {practice}"[:300]}}}],
             "payment_intent_data": {"setup_future_usage": "off_session", "description": f"{practice}: {pay['label']}"[:300],
                                     "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"]}},
             "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"], "kind": "one_time"}}
@@ -292,7 +292,7 @@ def checkout_subscription(pay: dict, practice: str, email: str | None, success_u
 def start_subscription(pay: dict, practice: str, customer_id: str, payment_method: str | None, sub_id: int, app: str = "cred") -> dict:
     """Starts monthly maintenance on the card saved at the first payment (off-session). Subscriptions need a Product id
     for inline price_data, so one Product per form is created here."""
-    prod = stripe_call("POST", "/products", {"name": f"Metolius Health monthly credentialing maintenance · {practice}"[:120],
+    prod = stripe_call("POST", "/products", {"name": f"Continuant Healthcare Solutions monthly credentialing maintenance · {practice}"[:120],
                                               "metadata": {"app": app, "submission_id": sub_id}}, idempotency_key=f"{app}-prod-{sub_id}-{pay['id']}")
     data = {"customer": customer_id, "items": [{"price_data": {"currency": "usd", "product": prod["id"], "unit_amount": pay["amount_cents"],
                                                                 "recurring": {"interval": "month"}}}],
@@ -315,7 +315,7 @@ def checkout_pay_in_full(rows: list[dict], qp: dict, practice: str, email: str |
             "client_reference_id": f"{app}-{sub_id}-full",
             "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": qp["discounted_cents"],
                                                           "product_data": {"name": name[:120],
-                                                                           "description": f"Metolius Health · {practice} · regular price "
+                                                                           "description": f"Continuant Healthcare Solutions · {practice} · regular price "
                                                                                           f"${qp['total_cents'] / 100:,.2f}"[:300]}}}],
             "payment_intent_data": {"setup_future_usage": "off_session", "description": f"{practice}: {name}"[:300], "metadata": md},
             "metadata": md}

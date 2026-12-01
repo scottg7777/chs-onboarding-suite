@@ -180,7 +180,7 @@ def sub_by_token(request: Request, token: str) -> dict:
         rate_ok(request, "miss")
         raise HTTPException(404, "This link isn't valid.")
     if row["status"] in EDITABLE and dt.datetime.fromisoformat(row["expires_at"]) < now():
-        raise HTTPException(410, "This link has expired. Please ask your Metolius Health contact for a fresh one.")
+        raise HTTPException(410, "This link has expired. Please ask your Continuant Healthcare Solutions contact for a fresh one.")
     return row
 
 
@@ -1070,11 +1070,11 @@ def info_needed(sub_id: int) -> dict:
     for i, p in enumerate(a["providers"]["list"]):
         n = taskgen.pname(p, i)
         if p.get("caqh_status") == "none":
-            caqh.append(f"{n}: no CAQH profile yet. AM to have the provider create one and grant Metolius Health access (no login details by email).")
+            caqh.append(f"{n}: no CAQH profile yet. AM to have the provider create one and grant Continuant Healthcare Solutions access (no login details by email).")
         elif p.get("caqh_status") == "needs_update":
             caqh.append(f"{n}: CAQH profile needs updating/re-attestation (ID {p.get('caqh_id') or '?'}).")
         if p.get("caqh_access") == "N":
-            caqh.append(f"{n}: Metolius Health does not have CAQH access yet; login holder: {p.get('caqh_login_holder') or '?'}. AM to request access.")
+            caqh.append(f"{n}: Continuant Healthcare Solutions does not have CAQH access yet; login holder: {p.get('caqh_login_holder') or '?'}. AM to request access.")
     expected = r["providers_expected"]
     got = len(a["providers"]["list"])
     count_note = f"Deal expected {expected} provider(s); the form lists {got}." if expected and expected != got else ""

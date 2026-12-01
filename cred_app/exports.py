@@ -253,7 +253,7 @@ def submission_xlsx(b: dict) -> bytes:
     pv = wb.create_sheet("Providers")
     _title(pv, "Providers", "DOB and SSN masked. No CAQH/PECOS passwords are collected.")
     cols = ["#", "First", "Last", "Credentials", "NPI", "Specialty", "Taxonomy", "Email", "Phone", "DOB", "SSN", "Start date", "Licenses",
-            "DEA", "Board", "CAQH", "CAQH ID", "Metolius Health CAQH access", "Medicare PTAN", "PECOS access", "Malpractice", "Mal. exp",
+            "DEA", "Board", "CAQH", "CAQH ID", "CHS CAQH access", "Medicare PTAN", "PECOS access", "Malpractice", "Mal. exp",
             "Education", "Training", "Hospitals", "Gaps", "Existing enrollments"]
     _header(pv, 4, cols, [4, 12, 14, 10, 12, 18, 18, 22, 14, 12, 13, 12, 30, 22, 20, 14, 10, 10, 12, 10, 26, 11, 30, 30, 24, 24, 30])
     rows = []
@@ -270,7 +270,7 @@ def submission_xlsx(b: dict) -> bytes:
     _rows(pv, 5, rows, wrap=(13, 23, 24, 25, 26, 27), dates=(12, 22))
 
     py = wb.create_sheet("Payers")
-    _title(py, "Target payers", "From the payer picker (Stedi payer list, CMS MAC map, Metolius Health-verified Medicaid MCO lists) plus typed entries.")
+    _title(py, "Target payers", "From the payer picker (Stedi payer list, CMS MAC map, Continuant Healthcare Solutions-verified Medicaid MCO lists) plus typed entries.")
     _header(py, 4, ["Payer", "Group", "Program", "States", "Stedi payer ID", "Already in network"], [42, 24, 14, 12, 14, 16])
     _rows(py, 5, [[p["payer_name"], p["payer_group"], p["program"], p["states"], p["stedi_payer_id"], L(p["in_network"])] for p in b["payers"]])
 

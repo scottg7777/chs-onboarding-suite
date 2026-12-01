@@ -27,7 +27,7 @@ FORCE_HTTPS = os.environ.get("FORCE_HTTPS", "0") == "1"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
-landing = FastAPI(title="Metolius Health Onboarding Suite", docs_url=None, redoc_url=None, openapi_url=None)
+landing = FastAPI(title="Continuant Healthcare Solutions Onboarding Suite", docs_url=None, redoc_url=None, openapi_url=None)
 landing.mount("/suite-static", StaticFiles(directory=STATIC), name="suite-static")
 
 

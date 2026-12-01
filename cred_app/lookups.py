@@ -19,7 +19,7 @@ import httpx
 
 _cache: dict[str, tuple[float, Any]] = {}
 TTL = 24 * 3600
-UA = {"User-Agent": "Metolius-Health-Onboarding/1.0 (+https://metoliushealth.com)"}
+UA = {"User-Agent": "CHS-Onboarding/1.0 (+https://www.continuant.com)"}
 
 
 _DIRS = {"N", "S", "E", "W", "NE", "NW", "SE", "SW", "PO", "US", "FM", "SR", "CR"}
