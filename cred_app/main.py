@@ -651,9 +651,11 @@ def upsert_clarifications(sub_id: int, items: Any) -> int:
         recs = it.get("records") if isinstance(it.get("records"), list) else it.get("options")
         rec_json = json.dumps(mrec.normalize_record_list(recs)) if isinstance(recs, list) and recs else None
         loc_json = json.dumps(mrec.normalize_location_list(it.get("locations"))) if isinstance(it.get("locations"), list) and it.get("locations") else None
-        ex = db.one("SELECT id, records_json, locations_json FROM cred_clarifications WHERE submission_id = ? AND qkey = ?", (sub_id, qkey))
+        ex = db.one("SELECT id, status, answer, question, context, records_json, locations_json FROM cred_clarifications WHERE submission_id = ? AND qkey = ?", (sub_id, qkey))
         if ex:
-            # Never touches the question text or the customer's answer; only fills structured choices that were missing.
+            # Never touches the customer's answer. Unanswered questions take the latest wording/context; structured choices fill in when missing.
+            if ex.get("status") == "open" and not ex.get("answer") and (ex.get("question") != question or (ex.get("context") or "") != s(it.get("context"), 600)):
+                db.execute("UPDATE cred_clarifications SET question = ?, context = ? WHERE id = ?", (question, s(it.get("context"), 600), ex["id"]))
             if rec_json and not ex.get("records_json"):
                 db.execute("UPDATE cred_clarifications SET records_json = ? WHERE id = ?", (rec_json, ex["id"]))
             if loc_json and not ex.get("locations_json"):

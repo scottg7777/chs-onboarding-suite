@@ -254,6 +254,14 @@ def test_practice_location_choices_persist_and_export():
         assert [l["address"] for l in locs] == ["1 Test Way, Testville, WA 98000", "9 Side St, Testville, WA 98001"]
         assert st["answers"]["practice_locations_selected"] == []
         assert [q for q in st["clarifications"] if q.get("input") == "locations"] and not [q for q in st["clarifications"] if q.get("input") not in ("locations",)]
+        # re-provisioning refreshes unanswered question wording (no duplicate row)
+        body2 = {"deal_id": deal, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "credentialing_sold": True,
+                 "practice_name": "Synthetic Location Clinic LLC", "contact_name": "Test Person", "contact_email": "loc.test@example.com",
+                 "clarifications": [{"key": "practice_location", "topic": "Location", "question": "Is 1 Test Way, Testville, WA 98000 your practice location?",
+                                     "locations": [{"address": "1 Test Way, Testville, WA 98000"}]}]}
+        assert s.post("/api/sync/provision", json=body2).status_code == 200
+        qs = [q for q in c.get(f"/api/f/{token}").json()["clarifications"] if q.get("input") == "locations"]
+        assert len(qs) == 1 and qs[0]["question"] == "Is 1 Test Way, Testville, WA 98000 your practice location?"
         ans = st["answers"]
         ans["practice_locations_selected"] = [locs[1]["id"], "other", "bogus"]
         ans["practice_locations_other"] = "77 Other Ave, Elsewhere, WA 98002"
