@@ -88,3 +88,25 @@ label.inline{display:inline-flex;gap:8px;align-items:center;font-weight:500}
 @media (max-width:640px){.row-2,.row-lic,.scope-grid{grid-template-columns:1fr}.hrow{grid-template-columns:1fr 1fr}.hrow span{grid-column:1/-1}}
 .callout.clar{background:#fffdf5;border-color:#f0e2b8;color:#4a3b10}.callout.clar .field{margin:12px 0 0}.callout.clar textarea{min-height:64px;font-size:15px}
 
+
+/* HIPAA Business Associate Agreement (unified intake section 15) */
+.baa-doc{max-height:62vh;overflow:auto;border:1px solid #d6d3c9;border-radius:12px;background:#fff;padding:22px 24px;margin:12px 0 16px;
+  font-family:"Times New Roman",Times,Georgia,serif;font-size:15px;line-height:1.5;color:#1f2937}
+.baa-doc:focus{outline:2px solid #14b8a6;outline-offset:2px}
+.baa-title{text-align:center;text-decoration:underline;font-size:17px;margin:4px 0 14px;font-family:inherit}
+.baa-h{text-align:center;font-size:15px;margin:14px 0 8px;font-family:inherit}
+.baa-p{margin:0 0 9px}
+.baa-l1{margin-left:1.4em}.baa-l2{margin-left:2.8em}.baa-l3{margin-left:4.2em}.baa-l4{margin-left:5.6em}.baa-l5{margin-left:7em}.baa-l6{margin-left:8.4em}
+.baa-hang{padding-left:2em;text-indent:-2em}
+.baa-sig{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px;border-top:1px solid #e5e7eb;padding-top:12px}
+.baa-sig p{margin:0 0 6px}
+.baa-sig-head{font-weight:700}
+.baa-line{display:inline-block;min-width:10em;border-bottom:1px solid #94a3b8;height:1em;vertical-align:bottom}
+.baa-pad{display:block;width:100%;max-width:640px;height:auto;aspect-ratio:64/17;border:1.5px dashed #94a3b8;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair}
+.baa-agree{display:flex;gap:10px;align-items:flex-start;margin:10px 0 4px;font-weight:600}
+.baa-agree input{width:20px;height:20px;margin-top:2px;flex:none}
+.baa-hash{word-break:break-all;font-size:12px}
+.baa-tools{margin-top:6px}
+@media (max-width:640px){.baa-doc{padding:14px;font-size:14px}.baa-sig{grid-template-columns:1fr}.baa-l3,.baa-l4,.baa-l5,.baa-l6{margin-left:2.8em}}
+[data-baaerr],.baa-signerr{font-size:13px;color:#b42318;margin-top:5px}
+.settings-bar{margin:0 0 12px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:10px;background:#fafaf7;font-size:14px}.settings-bar .check{display:inline-flex;gap:8px;align-items:center;font-weight:600}

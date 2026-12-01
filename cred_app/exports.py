@@ -342,6 +342,18 @@ def submission_xlsx(b: dict) -> bytes:
     return _save(wb)
 
 
+def _baa_rows(bz: dict | None) -> list[tuple[str, str]]:
+    """HIPAA BAA status for the Deal & phases sheet (no IP / user agent / signature images in the workbook)."""
+    if not bz or not bz.get("enabled"):
+        return []
+    r = bz.get("record") or {}
+    return [("BAA status", bz.get("status_label") or ""), ("BAA required before submit", "Yes" if bz.get("required") else "No"),
+            ("BAA signed by", f"{r.get('signer_name')}, {r.get('signer_title')}" if r else ""), ("BAA agreement date", r.get("agreement_date") or ""),
+            ("BAA signed at (UTC)", r.get("signed_at") or ""),
+            ("BAA countersigned", f"{r.get('cs_name')}, {r.get('cs_title')} ({r.get('cs_date')})" if r.get("cs_name") else ""),
+            ("BAA document SHA-256", r.get("doc_sha256") or "")]
+
+
 def _intake_sheets(wb, b: dict) -> None:
     """Unified intake: the deal's single managed project (phases in order), the RCM-only answers and consulting answers."""
     it = b["intake"]
@@ -351,7 +363,8 @@ def _intake_sheets(wb, b: dict) -> None:
     n = _kv(ws, 4, [("Products sold (phase order)", ", ".join(p.title() if p != "rcm" else "RCM" for p in it["products"])),
                     ("Deal id", it["deal_id"] or ""), ("HubSpot deal id", it["hubspot_deal_id"] or ""), ("Intake status", it["status"]),
                     ("Identity verified", it["identity_verified_at"] or ""), ("Submitted", it["submitted_at"] or ""),
-                    ("Built from older forms", ", ".join(f"{k} #{v}" for k, v in (it.get("migrated_from") or {}).items() if k in ("cred", "rcm")))])
+                    ("Built from older forms", ", ".join(f"{k} #{v}" for k, v in (it.get("migrated_from") or {}).items() if k in ("cred", "rcm")))]
+               + _baa_rows(it.get("baa")))
     _header(ws, n + 1, ["#", "Phase", "Status", "Data complete"], [6, 30, 20, 24])
     _rows(ws, n + 2, [[p["seq"], p["phase"].title() if p["phase"] != "rcm" else "RCM (billing)", p["status"], p["data_complete_at"] or ""]
                       for p in it["phases"]])

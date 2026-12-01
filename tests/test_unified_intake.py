@@ -96,8 +96,8 @@ def test_multi_product_deal_gets_one_link_ordered_phases_and_no_duplicate_questi
         assert page.status_code == 200 and "<title>Onboarding</title>" in page.text
         st = c.get(f"/cred/api/f/{tok}").json()
         im = st["intake"]
-        ids = [s["id"] for s in im["sections"]]
-        phases = [s["phase"] for s in im["sections"]]
+        ids = [s["id"] for s in im["sections"] if s["id"] != 15]          # 15 = BAA (when a BAA template is loaded): tests/test_baa.py
+        phases = [s["phase"] for s in im["sections"] if s["id"] != 15]
         assert ids[:4] == [11, 12, 13, 14]
         assert phases == sorted(phases, key=["identity", "consulting", "credentialing", "rcm"].index)   # consulting -> cred -> rcm
         assert [p["phase"] for p in im["phases"]] == ["consulting", "credentialing", "rcm"]
@@ -118,6 +118,14 @@ def test_multi_product_deal_gets_one_link_ordered_phases_and_no_duplicate_questi
         _cleanup(out)
 
 
+def sign_baa(c, tok):
+    pv = c.get(f"/cred/api/f/{tok}/baa").json()
+    r = c.post(f"/cred/api/f/{tok}/baa/sign", json={"signer_name": "Test Person", "signer_title": "Owner", "signer_email": "unified.test@example.com",
+                                                    "signer_phone": "(555) 201-0000", "typed_signature": "Test Person", "agree": True,
+                                                    "doc_sha256": pv["doc_sha256"]})
+    assert r.status_code == 200, r.status_code
+
+
 def _rcm_token(rid):
     d = _admin("rcm").get(f"/rcm/api/admin/submissions/{rid}").json()
     return d["summary"]["form_link"].rsplit("/", 1)[-1]
@@ -129,7 +137,7 @@ def test_identity_saved_once_flows_to_rcm_record_and_submit_completes_phases():
         c = httpx.Client(base_url=BASE, timeout=60)
         tok = _tok(out)
         st = c.get(f"/cred/api/f/{tok}").json()
-        assert [s["id"] for s in st["intake"]["sections"]] == [11, 12, 13, 14, 31, 32, 33, 34, 6]
+        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [11, 12, 13, 14, 31, 32, 33, 34, 6]
         a = dict(IDENTITY)
         a["providers"] = {"list": [{"uid": "bbbbbb1", "first": "Pat", "last": "Provider", "npi": NPI_P, "medicare_ptan": "N/A"}]}
         rp = {k: dict(v) for k, v in RCM_PART.items()}
@@ -137,7 +145,7 @@ def test_identity_saved_once_flows_to_rcm_record_and_submit_completes_phases():
         a["rcm"] = rp
         a["business"] = dict(a["business"], ehr="Synthetic EHR")
         st = c.put(f"/cred/api/f/{tok}/answers", json={"answers": a, "step": 31, "sensitive": {"business.tin": "98-7654321"}}).json()
-        left = set(st["errors"])
+        left = set(st["errors"]) - {"baa.signed"}
         assert left <= {"uploads.w9", "uploads.ein_letter"}, sorted(left)
         assert st["masks"]["business.tin"].endswith("4321") and st["current_step"] == 31
         # the RCM record got Section 1 written through (legal name, TIN, location group NPI, billing contacts, provider PTAN)
@@ -149,6 +157,9 @@ def test_identity_saved_once_flows_to_rcm_record_and_submit_completes_phases():
             r = c.post(f"/cred/api/f/{tok}/uploads", params={"kind": kind}, files={"file": ("t.pdf", b"%PDF-1.4 synthetic", "application/pdf")})
             assert r.status_code == 200, r.status_code
         st = c.get(f"/cred/api/f/{tok}").json()
+        if "baa.signed" in st["errors"]:
+            sign_baa(c, tok)
+            st = c.get(f"/cred/api/f/{tok}").json()
         assert st["errors"] == {}, sorted(st["errors"])
         r = c.post(f"/cred/api/f/{tok}/submit")
         assert r.status_code == 200, r.status_code
@@ -191,7 +202,7 @@ def test_consulting_only_deal():
         c = httpx.Client(base_url=BASE, timeout=60)
         tok = _tok(out)
         st = c.get(f"/cred/api/f/{tok}").json()
-        assert [s["id"] for s in st["intake"]["sections"]] == [11, 12, 13, 14, 21]
+        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [11, 12, 13, 14, 21]
         st = c.put(f"/cred/api/f/{tok}/answers", json={"answers": {"consulting": {"focus": "revenue", "goals": "Grow", "timeline": "90 days",
                                                                                    "stakeholders": "Owner"}}, "step": 21}).json()
         assert st["answers"]["consulting"]["focus"] == "revenue" and not [k for k in st["errors"] if k.startswith("consulting.")]

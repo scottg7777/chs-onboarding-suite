@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS intake_legacy_links (    -- old per-app records folde
 SECTIONS = {
     11: ("identity", "Practice identity"), 12: ("identity", "Owners & contacts"), 13: ("identity", "Locations & addresses"),
     14: ("identity", "Tax ID & documents"),
+    15: ("agreement", "Business Associate Agreement"),   # HIPAA BAA, every deal (when a BAA template is loaded); see baa.py
     21: ("consulting", "Consulting goals"),
     1: ("credentialing", "Your situation"), 2: ("credentialing", "Credentialing details"), 3: ("credentialing", "Owner details"),
     4: ("credentialing", "Hours & proof of location"), 5: ("credentialing", "Insurance & banking"), 6: ("credentialing", "Providers"),
@@ -176,8 +177,15 @@ def products_phrase(ps: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
+def baa_on() -> bool:
+    from . import baa
+    return baa.enabled()
+
+
 def section_order(it: dict) -> list[int]:
-    out = [11, 12, 13, 14]
+    # The BAA comes right after Section 1 (it is filled from Section 1) and before any product section: it has to be in place
+    # before Continuant Healthcare Solutions receives PHI for any product (credentialing data, billing data).
+    out = [11, 12, 13, 14] + ([15] if baa_on() else [])
     if it.get("sold_consulting"):
         out.append(21)
     if it.get("sold_credentialing"):
@@ -245,6 +253,8 @@ def step_of(path: str, it: dict) -> int:
         return 14
     if path.startswith("consulting."):
         return 21
+    if path.startswith("baa."):
+        return 15
     if path == "business.ehr" and not it.get("sold_credentialing"):
         return 32
     if path.startswith("rcm."):

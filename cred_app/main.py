@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import billing, db, exports, intake, lookups, matched_records as mrec, tasks as taskgen
+from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, tasks as taskgen
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
 
@@ -537,6 +537,8 @@ def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
     it = intake.by_host(sub_id)
     if it:   # unified intake: identity + only the products sold on the deal
         errs = intake.unified_errors(it, intake.enrich_answers(it, a), errs, ups, "business.tin" in sec, today_local())
+        if baa.enabled() and baa.required() and not baa.current(it["id"]):
+            errs["baa.signed"] = "Please review and sign the Business Associate Agreement."
     if extra_errors:
         errs.update(extra_errors)
     if it:
@@ -585,7 +587,7 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
     if it:
         a = intake.enrich_answers(it, a)
     return {"status": r["status"], "current_step": r["current_step"], "answers": a, "masks": secure_map(row["id"]),
-            "intake": intake.public(it) if it else None,
+            "intake": intake.public(it) if it else None, "baa": baa_state(it),
             "uploads": uploads_public(row["id"]),
             "resume_link": intake_link(request, r["token"]) if it else f"{base_url(request)}/f/{r['token']}",
             "expires_at": r["expires_at"], "submitted_at": r["submitted_at"], "edit_count": r["edit_count"],
@@ -1363,7 +1365,7 @@ def _intake_summary(r: dict, request: Request) -> dict:
         return {"intake": None}
     return {"link": intake_link(request, r["token"]),
             "intake": {"id": it["id"], "products": intake.products(it), "status": it["status"], "rcm_submission_id": it["rcm_submission_id"],
-                       "cred_sold": intake.cred_sold(it), "deal_id": it["deal_id"]}}
+                       "cred_sold": intake.cred_sold(it), "deal_id": it["deal_id"], "baa": baa.status_of(it["id"])}}
 
 
 def intake_admin(sub_id: int) -> dict | None:
@@ -1391,7 +1393,7 @@ def intake_admin(sub_id: int) -> dict | None:
             "phases": db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                              (it["id"],)),
             "sections": intake.sections_public(it), "consulting": intake.consulting_answers(it) if it["sold_consulting"] else None,
-            "rcm": rd, "migrated_from": mig}
+            "rcm": rd, "migrated_from": mig, "baa": baa_admin(it)}
 
 
 @app.get("/api/admin/submissions")
@@ -1713,6 +1715,7 @@ def admin_delete(request: Request, sub_id: int, confirm: str = ""):
             conn.execute("DELETE FROM intake_phases WHERE intake_id = ?", (it["id"],))
             conn.execute("DELETE FROM intake_legacy_links WHERE intake_id = ?", (it["id"],))
             conn.execute("DELETE FROM intake_migrations WHERE intake_id = ?", (it["id"],))
+            conn.execute("DELETE FROM baa_records WHERE intake_id = ?", (it["id"],))
             conn.execute("DELETE FROM intake_deals WHERE id = ?", (it["id"],))
         conn.execute("UPDATE customer_identity SET source_submission_id = NULL WHERE source_submission_id = ?", (sub_id,))
         conn.execute("DELETE FROM cred_submissions WHERE id = ?", (sub_id,))
@@ -2290,6 +2293,212 @@ async def sync_intake_migrate(request: Request):
     return _with_intake(request, report, it)
 
 
+# ------------------------------------------------------------------ HIPAA Business Associate Agreement (unified intake section 15)
+def baa_state(it: dict | None) -> dict | None:
+    """Small BAA summary carried in every form state (the full text is fetched only when the BAA section opens)."""
+    if not it or not baa.enabled():
+        return None
+    r = baa.current(it["id"])
+    return {"enabled": True, "required": baa.required(), "status": r["status"] if r else "not_started", "record": baa.public_record(r)}
+
+
+def baa_admin(it: dict) -> dict:
+    r = baa.current(it["id"])
+    st = baa.status_of(it["id"])
+    return {"enabled": baa.enabled(), "required": baa.required(), "status": st, "status_label": baa.STATUS_LABEL.get(st, st),
+            "record": baa.admin_record(r), "is_test": bool(it["is_test"]),
+            "history": db.all("SELECT id, status, signer_name, signed_at, voided_at, void_reason FROM baa_records WHERE intake_id = ? ORDER BY id",
+                              (it["id"],))}
+
+
+def baa_feed(it: dict) -> dict:
+    r = baa.current(it["id"])
+    return {"status": baa.status_of(it["id"]), "required": baa.required(), "signed_at": r["signed_at"] if r else None,
+            "signer_name": r["signer_name"] if r else None, "countersigned_at": r["cs_at"] if r else None,
+            "countersigned_date": r["cs_date"] if r else None, "doc_sha256": r["doc_sha256"] if r else None}
+
+
+def _fwd_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "")
+    return (xff.split(",")[0].strip() if xff else client_ip(request))[:64]
+
+
+def _baa_intake(request: Request, token: str) -> tuple[dict, dict]:
+    row = sub_by_token(request, token)
+    it = intake.by_host(row["id"])
+    if not it or not baa.enabled():
+        raise HTTPException(404, "There is no Business Associate Agreement for this form.")
+    return row, it
+
+
+def _pdf_response(data: bytes, name: str, inline: bool) -> Response:
+    return Response(data, media_type="application/pdf", headers={
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{name}"', "Cache-Control": "no-store"})
+
+
+def _baa_fname(r: dict | None, it: dict, kind: str) -> str:
+    nm = re.sub(r"[^A-Za-z0-9]+", "_", (r or {}).get("ce_name") or it.get("practice_name") or "practice").strip("_")[:50] or "practice"
+    return f"BAA_{nm}_{kind}.pdf"
+
+
+@app.get("/api/f/{token}/baa")
+def baa_get(request: Request, token: str):
+    limit(request, "wizard")
+    row, it = _baa_intake(request, token)
+    r = baa.current(it["id"])
+    a, _ = load_answers(row["id"])
+    if r:     # show exactly what was signed
+        blocks = baa.blocks_of(r)
+        return {"enabled": True, "required": baa.required(), "status": r["status"], "record": baa.public_record(r), "blocks": blocks,
+                "signature": baa.sig_block(r["ce_name"], r, ({"cs_name": r["cs_name"], "cs_title": r["cs_title"],
+                                                              "cs_date_long": baa.long_date(dt.date.fromisoformat(r["cs_date"]))} if r["cs_name"] else None),
+                                           r["agreement_date"]),
+                "doc_sha256": r["doc_sha256"], "agreement_date": r["agreement_date"], "ce_name": r["ce_name"], "ce_address": r["ce_address"],
+                "ready": True, "missing": [], "ba": baa.BA}
+    pv = baa.preview(a)
+    pv.pop("doc_text", None)
+    return {**pv, "required": baa.required(), "status": "not_started", "record": None,
+            "prefill": {"signer_name": (a.get("contact") or {}).get("name") or "", "signer_email": (a.get("contact") or {}).get("email") or "",
+                        "signer_phone": (a.get("contact") or {}).get("phone") or ""}}
+
+
+@app.post("/api/f/{token}/baa/sign")
+async def baa_sign(request: Request, token: str):
+    limit(request, "wizard")
+    row, it = _baa_intake(request, token)
+    b = await _json(request, cap=400_000)
+    a, _ = load_answers(row["id"])
+    try:
+        out = baa.sign(it["id"], row["id"], a, b, _fwd_ip(request), request.headers.get("user-agent", ""), enc)
+    except PermissionError:
+        raise HTTPException(409, "This agreement is already signed.")
+    except ValueError:
+        raise HTTPException(409, "Please finish your practice's legal name and primary location address in Section 1 first.")
+    except RuntimeError:
+        raise HTTPException(409, "The agreement was updated (date or practice details changed). Please review the updated agreement and sign again.")
+    except LookupError:
+        raise HTTPException(404, "There is no Business Associate Agreement for this form.")
+    if out.get("errors"):
+        return JSONResponse(status_code=422, content={"detail": "A few details still need attention.", "errors": out["errors"]})
+    audit(row["id"], "customer", "baa_signed", f"BAA record {out['id']}")
+    return public_state(_row(row["id"]), request)
+
+
+@app.get("/api/f/{token}/baa.pdf")
+def baa_customer_pdf(request: Request, token: str, inline: int = 0):
+    limit(request, "wizard")
+    row, it = _baa_intake(request, token)
+    r = baa.current(it["id"])
+    if r:
+        data = baa.pdf_bytes(r, "executed" if r["status"] == "countersigned" else "signed", dec)
+        if not data:
+            raise HTTPException(404, "The signed copy is not available.")
+        return _pdf_response(data, _baa_fname(r, it, "executed" if r["status"] == "countersigned" else "signed"), bool(inline))
+    a, _ = load_answers(row["id"])
+    return _pdf_response(baa.draft_pdf(a), _baa_fname(None, it, "unsigned_draft"), bool(inline))
+
+
+def _admin_intake(sub_id: int) -> dict:
+    it = intake.by_host(sub_id)
+    if not it:
+        raise HTTPException(404, "This record is not a unified onboarding intake.")
+    return it
+
+
+@app.get("/api/admin/submissions/{sub_id}/baa")
+def admin_baa(request: Request, sub_id: int):
+    require_admin(request)
+    return baa_admin(_admin_intake(sub_id))
+
+
+@app.get("/api/admin/submissions/{sub_id}/baa.pdf")
+def admin_baa_pdf(request: Request, sub_id: int, which: str = "latest", inline: int = 0):
+    require_admin(request)
+    it = _admin_intake(sub_id)
+    r = baa.current(it["id"])
+    if not r:
+        raise HTTPException(404, "Not signed yet.")
+    kind = ("executed" if r["status"] == "countersigned" else "signed") if which == "latest" else which
+    data = baa.pdf_bytes(r, kind, dec)
+    if not data:
+        raise HTTPException(404, "That version is not available.")
+    audit(sub_id, "admin", "baa_pdf_downloaded", kind)
+    return _pdf_response(data, _baa_fname(r, it, kind), bool(inline))
+
+
+@app.post("/api/admin/submissions/{sub_id}/baa/countersign")
+async def admin_baa_countersign(request: Request, sub_id: int):
+    require_admin(request)
+    it = _admin_intake(sub_id)
+    b = await _json(request)
+    r = baa.current(it["id"])
+    if not r:
+        raise HTTPException(409, "The customer has not signed yet.")
+    if r["status"] == "countersigned":
+        raise HTTPException(409, "Already countersigned.")
+    name, title = s(b.get("name"), 120), s(b.get("title"), 120)
+    try:
+        d = dt.date.fromisoformat(str(b.get("date") or today_local().isoformat()))
+    except ValueError:
+        raise HTTPException(400, "Date must be YYYY-MM-DD.")
+    if not name or not title:
+        raise HTTPException(400, "Name and title are required.")
+    if baa.sha(baa.doc_text(baa.blocks_of(r), r["ce_name"])) != r["doc_sha256"]:
+        raise HTTPException(409, "The stored document no longer matches its signed hash. Do not countersign; contact support.")
+    baa.countersign(r, name, title, d.isoformat(), _fwd_ip(request), enc, dec)
+    audit(sub_id, "admin", "baa_countersigned", f"BAA record {r['id']}")
+    return baa_admin(it)
+
+
+@app.post("/api/admin/submissions/{sub_id}/baa/reset")
+async def admin_baa_reset(request: Request, sub_id: int):
+    """Test records only: voids the current signature (kept as history) so the BAA can be signed again."""
+    require_admin(request)
+    it = _admin_intake(sub_id)
+    b = await _json(request)
+    if not it["is_test"]:
+        raise HTTPException(403, "Only test records can be reset. A signed BAA on a real record is kept as signed.")
+    if b.get("confirm") != "RESET":
+        raise HTTPException(400, "Pass confirm=RESET.")
+    r = baa.current(it["id"])
+    if r:
+        baa.void(r, s(b.get("reason") or "test reset", 200))
+        audit(sub_id, "admin", "baa_reset", f"BAA record {r['id']} voided (test)")
+    return baa_admin(it)
+
+
+@app.get("/api/admin/settings")
+def admin_settings(request: Request):
+    require_admin(request)
+    t = baa.template()
+    return {"baa_required": baa.required(), "baa_enabled": bool(t), "baa_template_version": t["version"] if t else None}
+
+
+@app.put("/api/admin/settings")
+async def admin_settings_put(request: Request):
+    require_admin(request)
+    b = await _json(request)
+    if "baa_required" in b:
+        baa.set_setting("baa_required", "1" if b["baa_required"] is True else "0")
+        audit(None, "admin", "setting_changed", f"baa_required={baa.required()}")
+    return admin_settings(request)
+
+
+@app.post("/api/sync/baa-template")
+async def sync_baa_template(request: Request):
+    """Loads (or re-activates) the BAA legal template. Body: {title, source, blocks:[{k,lvl,t}], signature_labels}. The text is kept
+    verbatim; the three blanks of the opening paragraph must be the placeholders {{AGREEMENT_DATE}}, {{COVERED_ENTITY_NAME}},
+    {{COVERED_ENTITY_ADDRESS}}. Signed records keep the version they were signed on."""
+    require_sync(request)
+    b = await _json(request, cap=400_000)
+    try:
+        out = baa.store_template(b)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(None, "sync", "baa_template_loaded", out["version"][:16])
+    return out
+
+
 @app.get("/api/sync/intakes")
 def sync_intakes(request: Request):
     """Feed for the box: every unified intake with its phases (no answers, no tokens)."""
@@ -2303,7 +2512,7 @@ def sync_intakes(request: Request):
                      "host_submission_id": it["host_submission_id"], "rcm_submission_id": it["rcm_submission_id"],
                      "is_test": bool(it["is_test"]), "identity_verified_at": it["identity_verified_at"], "submitted_at": it["submitted_at"],
                      "phases": db.all("SELECT phase, seq, status, data_complete_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
-                                      (it["id"],))})
+                                      (it["id"],)), "baa": baa_feed(it)})
     return {"generated_at": iso(now()), "intakes": out}
 
 # Prefill (Pending CW onboarding): only these verified, non-sensitive public fields may be set by the box.

@@ -1,7 +1,9 @@
 /* Credentialing Kickoff admin. Sensitive values arrive only as masks; "Reveal" fetches one value at a time (audit-logged). */
 (() => {
   "use strict";
-  const prodBadges = (s) => s.intake ? ` <span class="pill ok" title="Unified onboarding intake">${s.intake.products.map((p) => p === "rcm" ? "RCM" : p[0].toUpperCase() + p.slice(1)).join(" + ")}</span>` : "";
+  const BAAL = { not_started: ["BAA not started", "warn"], signed: ["BAA signed by customer", "ok"], countersigned: ["BAA executed", "ok"] };
+  const baaBadge = (st) => BAAL[st] ? ` <span class="pill ${BAAL[st][1]}" title="HIPAA Business Associate Agreement">${BAAL[st][0]}</span>` : "";
+  const prodBadges = (s) => s.intake ? ` <span class="pill ok" title="Unified onboarding intake">${s.intake.products.map((p) => p === "rcm" ? "RCM" : p[0].toUpperCase() + p.slice(1)).join(" + ")}</span>${baaBadge(s.intake.baa)}` : "";
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const md = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.slice(0, 10).split("-"); return `${m}-${d}-${y}`; };
@@ -21,7 +23,7 @@
   async function showDash(me) {
     if (me?.task_statuses) { STATUSES = me.task_statuses; ESTAT = me.enrollment_statuses; }
     $("#login").classList.add("hidden"); $("#dash").classList.remove("hidden"); $("#logout").classList.remove("hidden");
-    loadList();
+    loadList(); loadSettings();
     api("GET", "/cred/api/admin/customers").then((d) => {
       $("#i-cust").insertAdjacentHTML("beforeend", d.customers.map((c) => `<option value="${c.id}">${esc(c.practice_name)} (#${c.id})</option>`).join(""));
     }).catch(() => {});
@@ -37,6 +39,12 @@
       <td>${s.customer_link ? esc(s.customer_link.customer_practice_name || "") + (s.customer_link.customer_id ? ` (#${s.customer_link.customer_id})` : "") + (s.customer_link.deal_id ? `<br><span class="muted">deal ${s.customer_link.deal_id}</span>` : "") : "—"}</td>
       <td>${local(s.updated_at)}</td><td><button class="btn btn-ghost btn-small" data-open="${s.id}" type="button">Open</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No forms yet.</p>';
     $("#list").querySelectorAll(".meter>span").forEach((el) => { el.style.width = el.dataset.w + "%"; });
+  }
+  async function loadSettings() {
+    const d = await api("GET", "/cred/api/admin/settings").catch(() => null); if (!d) return;
+    if (!$("#settings")) $("#list").insertAdjacentHTML("beforebegin", '<div id="settings" class="settings-bar"></div>');
+    $("#settings").innerHTML = d.baa_enabled ? `<label class="check"><input type="checkbox" id="baa-required" ${d.baa_required ? "checked" : ""}> Require a signed HIPAA Business Associate Agreement before customers can submit their onboarding form</label> <span class="muted">(BAA template ${esc((d.baa_template_version || "").slice(0, 12))})</span>`
+      : '<span class="muted">No BAA template is loaded, so the Business Associate Agreement section is hidden.</span>';
   }
   async function openDetail(id) { current = await api("GET", `/cred/api/admin/submissions/${id}`); renderDetail(); }
 
@@ -84,8 +92,8 @@
     html += `<div class="kpis"><div class="kpi"><b>${tasks.length}</b><span>tasks</span></div><div class="kpi"><b>${open}</b><span>open</span></div><div class="kpi"><b>${cust}</b><span>waiting on customer</span></div>
       <div class="kpi"><b>${inf.total}</b><span>info still needed</span></div><div class="kpi"><b>${s.enrollments_approved}/${s.enrollments_total}</b><span>enrollments approved</span></div><div class="kpi"><b>${md(s.earliest_all_effective)}</b><span>all effective (plan)</span></div></div>`;
     if (d.intake && !d.intake.products.includes("credentialing")) html += `<div class="risk-banner">This deal did not buy Credentialing. This record is the deal's unified onboarding intake (identity and ${esc(d.intake.products_phrase)}); credentialing tasks are not generated. See <b>Deal &amp; phases</b>.</div>`;
-    if (!d.intake && tab === "deal") tab = "tasks";
-    const tabs = [...(d.intake ? [["deal", "Deal & phases"]] : []), ["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]];
+    if (!d.intake && (tab === "deal" || tab === "baa")) tab = "tasks";
+    const tabs = [...(d.intake ? [["deal", "Deal & phases"]] : []), ...(d.intake && d.intake.baa.enabled ? [["baa", `BAA · ${(BAAL[d.intake.baa.status] || [d.intake.baa.status_label])[0].replace("BAA ", "")}`]] : []), ["tasks", "Task list"], ["info", `Info still needed (${inf.total})`], ["matrix", "Enrollment matrix"], ["answers", "Answers"], ["checks", "Uploads & NPI"], ["notes", "Notes & scope"], ["changes", `Change history (${d.changes.length})`], ["link", "Customer link"], ["billing", "Recap & payments"], ["audit", "Audit"]];
     html += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
     if (tab === "deal" && d.intake) {
       const it = d.intake, r = it.rcm;
@@ -95,6 +103,24 @@
       if (r) html += `<div class="review-sec"><h3>RCM (billing) phase</h3>${kv([["RCM record", `#${r.id} · ${r.status} · ${r.completeness_pct}%`], ["Go-live", md(r.go_live_date)], ["TIN on RCM record", r.tin_on_file ? "Yes (encrypted)" : "No"], ["Treats Medicare", Lb(r.answers.group.treats_medicare)], ["Bills under", r.answers.group.billing_npi_mode || "—"], ["Clearinghouse", r.answers.systems.clearinghouse_name || Lb(r.answers.systems.uses_clearinghouse)], ["Objectives", (r.answers.billing.objectives || []).filter(Boolean).join("; ")], ["In network today", r.answers.payers.in_network_text]])}
         <p class="muted">${r.tasks.length} RCM tasks · RCM admin record #${r.id} (<a href="/rcm/admin">/rcm/admin</a>) has the RCM task list.</p></div>`;
       if (it.consulting) html += `<div class="review-sec"><h3>Consulting phase</h3>${kv([["Focus", it.consulting.focus], ["Great outcome", it.consulting.goals], ["Challenges", it.consulting.challenges], ["Timeline", it.consulting.timeline], ["Stakeholders", it.consulting.stakeholders], ["Notes", it.consulting.notes]])}</div>`;
+    } else if (tab === "baa" && d.intake) {
+      const b = d.intake.baa, r = b.record, base = `/cred/api/admin/submissions/${s.id}/baa.pdf`;
+      html += `<div class="review-sec"><h3>HIPAA Business Associate Agreement · ${esc(b.status_label)}</h3>${kv([
+        ["Status", b.status_label], ["Required before submit", b.required ? "Yes (admin setting)" : "No (admin setting)"],
+        ["Covered Entity", r ? `${r.ce_name} · ${r.ce_address}` : "—"], ["Agreement date (customer signed)", r ? r.agreement_date : "—"],
+        ["Signed by", r ? `${r.signer_name}, ${r.signer_title}` : "—"], ["Signer email / phone", r ? `${r.signer_email} · ${r.signer_phone}` : "—"],
+        ["Signed at", r ? local(r.signed_at) : "—"], ["IP address", r ? r.signed_ip : "—"], ["Browser", r ? r.signed_ua : "—"],
+        ["Typed signature", r ? r.typed_signature : "—"], ["Drawn signature", r ? (r.drawn ? "Yes" : "No") : "—"],
+        ["Document SHA-256", r ? r.doc_sha256 : "—"], ["Signature record SHA-256", r ? r.record_sha256 : "—"],
+        ["Countersigned", r && r.countersigned ? `${r.cs_name}, ${r.cs_title} · dated ${md(r.cs_date)} · recorded ${local(r.cs_at)}` : "—"]])}
+        <div class="btn-row">${r && r.has_signed_pdf ? `<a class="btn btn-ghost btn-small" href="${base}?which=signed">Signed PDF</a>` : ""}${r && r.has_executed_pdf ? `<a class="btn btn-teal btn-small" href="${base}?which=executed">Fully executed PDF</a>` : ""}
+        ${r && b.is_test ? '<button class="btn btn-ghost btn-small" data-act="baa-reset" type="button">Reset BAA (test only)</button>' : ""}</div></div>`;
+      if (r && !r.countersigned) html += `<div class="review-sec"><h3>Countersign for Continuant Healthcare Solutions</h3>
+        <div class="row-3"><div class="field"><label for="cs-name">Name</label><input id="cs-name" value="Samuel Mosier"></div><div class="field"><label for="cs-title">Title</label><input id="cs-title" value="Corporate Contracts Manager"></div><div class="field"><label for="cs-date">Date</label><input id="cs-date" type="date" value="${new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })}"></div></div>
+        <div class="btn-row"><button class="btn btn-teal" data-act="baa-cs" type="button">Countersign &amp; generate the fully executed PDF</button></div>
+        <p class="muted">This records the name, title and date above, the time and your IP address, and regenerates the PDF with both signatures.</p></div>`;
+      if (!r) html += `<p class="muted">The customer has not signed yet. The BAA is section ${esc(String((d.intake.sections.findIndex((x) => x.id === 15)) + 1))} of their onboarding form.</p>`;
+      if (b.history.length > 1 || (b.history[0] && b.history[0].status === "voided")) html += `<p class="muted">History: ${b.history.map((h) => `#${h.id} ${esc(h.status)}${h.signer_name ? " · " + esc(h.signer_name) : ""}${h.voided_at ? " · voided " + local(h.voided_at) : ""}`).join("; ")}</p>`;
     } else if (tab === "tasks") {
       if (!tasks.length) html += `<p class="muted">The task list is generated when the customer submits the form.</p>`;
       else {
@@ -200,6 +226,7 @@
     try {
       if (el.dataset.status) { await patchTask(+el.dataset.status, { status: el.value }); renderDetail(); }
       if (el.dataset.owner) await patchTask(+el.dataset.owner, { named_owner: el.value });
+      if (el.id === "baa-required") { await api("PUT", "/cred/api/admin/settings", { baa_required: el.checked }); await loadSettings(); }
       if (el.dataset.enr) {
         const e = await api("PATCH", `/cred/api/admin/enrollments/${el.dataset.enr}`, { [el.dataset.k]: el.value });
         const i = current.enrollments.findIndex((x) => x.id === e.id); current.enrollments[i] = e;
@@ -226,6 +253,8 @@
       if (t.id === "logout") { await api("POST", "/cred/api/admin/logout"); return showLogin(); }
       switch (t.dataset.act) {
         case "verify": await api("POST", `/cred/api/admin/submissions/${id}/verify`); break;
+        case "baa-cs": { if (!confirm(`Countersign this BAA as ${$("#cs-name").value} (${$("#cs-title").value})?`)) return; await api("POST", `/cred/api/admin/submissions/${id}/baa/countersign`, { name: $("#cs-name").value, title: $("#cs-title").value, date: $("#cs-date").value }); tab = "baa"; break; }
+        case "baa-reset": { if (prompt("Type RESET to void this test BAA signature (kept in history) so it can be signed again.") !== "RESET") return; await api("POST", `/cred/api/admin/submissions/${id}/baa/reset`, { confirm: "RESET" }); tab = "baa"; break; }
         case "reopen": if (!confirm("Reopen this form so the customer can edit it with the same link? Changes are recorded.")) return; await api("POST", `/cred/api/admin/submissions/${id}/reopen`); break;
         case "regen": await api("POST", `/cred/api/admin/submissions/${id}/regenerate-tasks`); break;
         case "npi": t.disabled = true; t.textContent = "Checking NPPES…"; await api("POST", `/cred/api/admin/submissions/${id}/npi-check`); tab = "checks"; break;

@@ -21,7 +21,7 @@
   const rank = (s) => (inSec(s) ? ORDER.indexOf(s) + 1 : s === 0 ? 0 : s);
   const nextOf = (s) => (s === 0 ? ORDER[0] : inSec(s) ? (ORDER[ORDER.indexOf(s) + 1] ?? REVIEW) : REVIEW);
   const prevOf = (s) => (s === REVIEW ? LAST : inSec(s) ? (ORDER[ORDER.indexOf(s) - 1] ?? 0) : 0);
-  const PHASE_NAME = { identity: "Customer identity & locations", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
+  const PHASE_NAME = { identity: "Customer identity & locations", agreement: "Agreement", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
   const eb = (s) => `<p class="eyebrow">${IM ? esc(PHASE_NAME[PH[s]] || "") + " · " : ""}Section ${rank(s)} of ${ORDER.length}</p>`;
   function setupIntake() {
     IM = S.intake || null;
@@ -578,6 +578,7 @@
         <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites, your EHR, clearinghouse or your bank. When we need access, we'll ask you to grant it to Continuant Healthcare Solutions directly.</div>
         <span class="hipaa">🛡️ SSNs, birth dates, TIN and bank numbers are encrypted · private uploads</span>`;
     },
+    15() { return baaView(); },
     11() {
       return `${editBanner()}${eb(11)}<h1>Practice identity</h1>
         ${note("We ask for these once and use them for every part of your project.")}
@@ -771,6 +772,7 @@
         12: (A.owners?.list || []).slice(0, ownN()).map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}%`]),
         13: [["Locations", pr.location_count], ...(A.locations || []).slice(0, locN()).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
         14: [["TIN / EIN", m["business.tin"] || "—"]],
+        15: [["Status", baaStatusText()]],
         21: [["Focus", (RCMO.focus.find(([v]) => v === A.consulting?.focus) || [0, "—"])[1]]],
         6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""} · NPI ${p.npi || ""}`]),
         7: Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)]),
@@ -795,6 +797,7 @@
         <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p>
         <div class="btn-row center-row"><button class="btn btn-ghost" type="button" id="edit">Edit my answers</button></div>
         <p class="hint">Need to change something? Click Edit. Your changes are tracked and your team is notified when you resubmit.</p></div>
+        ${baaDonePanel()}
         ${paySection()}`;
     },
   };
@@ -817,10 +820,11 @@
   function render(keepScroll) {
     const y = window.scrollY;
     $("#card").innerHTML = ((IM && IV[step]) || views[step])();
+    if (IM && step === 15) baaAfterRender();
     $("#step-name").textContent = STEPS[step];
     $("#step-count").textContent = inSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
     paintProgress();
-    $("#nav").classList.toggle("hidden", step === DONE);
+    $("#nav").classList.toggle("hidden", step === DONE || (!editable() && step === 15));
     $("#back").style.visibility = step === 0 ? "hidden" : "visible";
     $("#next").textContent = step === 0 ? "Let's start" : step === LAST ? "Review" : "Next";
     $("#next").classList.toggle("hidden", step === REVIEW);
@@ -903,6 +907,101 @@
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   }
 
+  /* ------------------------------------------------------------ HIPAA Business Associate Agreement (section 15)
+     The full text is fetched only when this section opens. Signing posts the SHA-256 the server computed for the exact text shown. */
+  let BAA = null, BAAF = {}, baaLoading = false;
+  const baaLink = (inline) => `/cred/api/f/${encodeURIComponent(token)}/baa.pdf${inline ? "?inline=1" : ""}`;
+  function baaStatusText() {
+    const b = S.baa; if (!b) return "—";
+    const r = b.record;
+    if (b.status === "countersigned") return `Fully executed · signed by ${r.signer_name} on ${r.agreement_date}`;
+    if (b.status === "signed") return `Signed by ${r.signer_name} on ${r.agreement_date} · awaiting Continuant countersignature`;
+    return b.required ? "Not signed yet (required before submitting)" : "Not signed yet";
+  }
+  async function loadBaa(force) {
+    if (baaLoading || (BAA && !force)) return;
+    baaLoading = true;
+    try { BAA = await api("GET", "/baa"); } catch (e) { toast(e.message); } finally { baaLoading = false; }
+    if (step === 15) render(true);
+  }
+  function baaDoc() {
+    const blocks = BAA.blocks.map((b) => {
+      if (b.k === "title") return `<h2 class="baa-title">${esc(b.t)}</h2>`;
+      if (b.k === "h") return `<h3 class="baa-h">${esc(b.t)}</h3>`;
+      const lab = /^(\(?[0-9A-Za-z]{1,5}[.)]|[0-9]{1,2}|[ivx]{1,4})\s+/.test(b.t);
+      return `<p class="baa-p baa-l${Math.min(b.lvl, 6)}${lab ? " baa-hang" : ""}">${esc(b.t)}</p>`;
+    }).join("");
+    const side = (rows) => rows.map(([k, v]) => k.startsWith("FOR ") ? `<p class="baa-sig-head">${esc(k)}</p>` : `<p>${k ? `<span class="muted">${esc(k)}</span> ` : ""}${v ? `<b>${esc(v)}</b>` : '<span class="baa-line"></span>'}</p>`).join("");
+    return `<div class="baa-doc" tabindex="0" aria-label="Business Associate Agreement text">${blocks}
+      <div class="baa-sig"><div>${side(BAA.signature.covered_entity)}</div><div>${side(BAA.signature.business_associate)}</div></div></div>`;
+  }
+  function baaView() {
+    if (!BAA) { loadBaa(); return `${eb(15)}<h1>Business Associate Agreement</h1><p class="muted">Loading the agreement…</p>`; }
+    if (!BAA.enabled) return `${eb(15)}<h1>Business Associate Agreement</h1><p class="muted">No agreement is needed right now.</p>`;
+    const r = BAA.record, signed = !!r;
+    const tools = `<div class="btn-row baa-tools"><a class="btn btn-ghost btn-small" href="${baaLink(true)}" target="_blank" rel="noopener">Print / open PDF</a><a class="btn btn-ghost btn-small" href="${baaLink(false)}" download>${signed ? "Download your signed copy (PDF)" : "Download PDF"}</a></div>`;
+    const back = S.status && !editable() ? `<div class="btn-row"><button class="btn btn-ghost" type="button" id="baa-back">Back</button></div>` : "";
+    const head = `${eb(15)}<h1>Business Associate Agreement</h1>`;
+    if (signed) {
+      const cs = r.countersigned ? `Countersigned by ${esc(r.cs_name)} (${esc(r.cs_title)}) for Continuant Healthcare Solutions. This agreement is fully executed.` : "Continuant Healthcare Solutions will countersign, and the fully executed copy will then be available here.";
+      return `${head}<div class="callout ok baa-status"><b>✓ Signed</b> by ${esc(r.signer_name)}, ${esc(r.signer_title)} on ${esc(r.agreement_date)}.<br>${cs}</div>
+        ${tools}${baaDoc()}<p class="hint">Document fingerprint (SHA-256): <code class="baa-hash">${esc(r.doc_sha256)}</code></p>${back}`;
+    }
+    const intro = `<p class="lead">HIPAA requires a Business Associate Agreement before we handle your patients' protected health information for any part of your project. It's filled in from Section 1. Please read it, then sign below.</p>`;
+    if (!BAA.ready) return `${head}${intro}<div class="err-list"><b>We need a couple of details from Section 1 to fill in the agreement:</b><ul>${BAA.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+      <div class="btn-row"><button class="btn btn-ghost btn-small" type="button" data-goto="11">Go to Practice identity</button><button class="btn btn-ghost btn-small" type="button" data-goto="13">Go to Locations</button></div></div>${tools}${baaDoc()}${back}`;
+    const pf = BAA.prefill || {};
+    ["signer_name", "signer_email", "signer_phone"].forEach((k) => { if (BAAF[k] === undefined) BAAF[k] = pf[k] || ""; });
+    const f = (k, label, type, ac) => `<div class="field"><label for="baa-${k}">${label} <span class="req" aria-hidden="true">*</span></label><input id="baa-${k}" data-baa="${k}" type="${type || "text"}" ${ac ? `autocomplete="${ac}"` : ""} value="${esc(BAAF[k] || "")}"><div class="err" data-baaerr="baa.${k}"></div></div>`;
+    const req = BAA.required ? "Signing is required before you submit your onboarding form." : "Signing is optional for now.";
+    return `${head}${intro}
+      <div class="callout"><b>Covered Entity:</b> ${esc(BAA.ce_name)}, ${esc(BAA.ce_address)}<br><b>Agreement date:</b> the day you sign (${esc(BAA.agreement_date)}) <span class="muted">· ${req}</span></div>
+      ${tools}${baaDoc()}
+      <h2 class="sec-title">Sign the agreement</h2>
+      <div class="row-2">${f("signer_name", "Your full name", "text", "name")}${f("signer_title", "Your title", "text", "organization-title")}</div>
+      <div class="row-2">${f("signer_email", "Email", "email", "email")}${f("signer_phone", "Phone", "tel", "tel")}</div>
+      ${f("typed_signature", "Type your full name to sign", "text", "off")}
+      <div class="field"><label>Draw your signature <span class="muted">(optional)</span></label><canvas id="baa-pad" class="baa-pad" width="640" height="170" aria-label="Signature pad"></canvas>
+        <div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="baa-clear">Clear drawing</button></div><div class="err" data-baaerr="baa.drawn_signature"></div></div>
+      <label class="baa-agree"><input type="checkbox" id="baa-agree" data-baa="agree" ${BAAF.agree ? "checked" : ""}> <span>I have read and agree to this Business Associate Agreement, and I am authorized to sign it on behalf of the Covered Entity (${esc(BAA.ce_name)}).</span></label>
+      <div class="err" data-baaerr="baa.agree"></div>
+      <div class="baa-signerr" data-err="baa.signed"></div><div class="btn-row"><button class="btn btn-primary" type="button" id="baa-sign">Sign agreement</button></div>
+      <p class="hint">With your signature we record your name, the time, your IP address and browser, and a fingerprint of the exact text above. You'll be able to download a signed PDF copy right here.</p>${back}`;
+  }
+  function baaAfterRender() {
+    const c = $("#baa-pad"); if (!c) return;
+    const g = c.getContext("2d"); g.lineWidth = 2.4; g.lineCap = "round"; g.lineJoin = "round"; g.strokeStyle = "#0f172a";
+    if (BAAF.drawn) { const im = new Image(); im.onload = () => g.drawImage(im, 0, 0); im.src = BAAF.drawn; }
+    let down = false, inked = !!BAAF.drawn;
+    const pt = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+    c.addEventListener("pointerdown", (e) => { down = true; c.setPointerCapture(e.pointerId); const [x, y] = pt(e); g.beginPath(); g.moveTo(x, y); e.preventDefault(); });
+    c.addEventListener("pointermove", (e) => { if (!down) return; const [x, y] = pt(e); g.lineTo(x, y); g.stroke(); inked = true; e.preventDefault(); });
+    const end = () => { if (!down) return; down = false; if (inked) BAAF.drawn = c.toDataURL("image/png"); };
+    c.addEventListener("pointerup", end); c.addEventListener("pointercancel", end); c.addEventListener("pointerleave", end);
+  }
+  async function baaSign(btn) {
+    document.querySelectorAll("[data-baaerr]").forEach((el) => { el.textContent = ""; });
+    btn.disabled = true;
+    try {
+      const body = { signer_name: BAAF.signer_name || "", signer_title: BAAF.signer_title || "", signer_email: BAAF.signer_email || "",
+        signer_phone: BAAF.signer_phone || "", typed_signature: BAAF.typed_signature || "", agree: BAAF.agree === true,
+        drawn_signature: BAAF.drawn || null, doc_sha256: BAA.doc_sha256 };
+      const d = await api("POST", "/baa/sign", body);
+      absorb(d, false); BAAF = {}; await loadBaa(true); toast("Signed. Your copy is ready to download.");
+    } catch (e) {
+      if (e.status === 422 && e.data && e.data.errors) {
+        Object.entries(e.data.errors).forEach(([k, m]) => { const el = document.querySelector(`[data-baaerr="${k}"]`); if (el) el.textContent = m; });
+        const first = [...document.querySelectorAll("[data-baaerr]")].find((el) => el.textContent); if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+        toast(e.message);
+      } else if (e.status === 409) { toast(e.message); await loadBaa(true); }
+      else toast(e.message);
+    } finally { btn.disabled = false; }
+  }
+  function baaDonePanel() {
+    const b = S.baa; if (!b) return "";
+    if (b.status === "not_started") return `<div class="callout"><b>Business Associate Agreement:</b> not signed yet. <button class="btn btn-ghost btn-small" type="button" id="baa-open">Review &amp; sign</button></div>`;
+    return `<div class="callout ok"><b>Business Associate Agreement:</b> ${esc(baaStatusText())}. <a href="${baaLink(false)}" download>Download your copy (PDF)</a> · <button class="btn-link" type="button" id="baa-open">View</button></div>`;
+  }
   document.addEventListener("input", (ev) => {
     const el = ev.target;
     if (el.dataset.path) { set(el.dataset.path, el.value); queueSave(); if (/\.(home_)?zip$/.test(el.dataset.path)) zipAutofill(el.dataset.path, el.value); }
@@ -910,6 +1009,7 @@
     else if (el.dataset.sens) { if (el.value.trim()) SENS[el.dataset.sens] = el.value; else delete SENS[el.dataset.sens]; queueSave(); }
     else if (el.id === "psearch") searchPayers(el.value);
     else if (el.dataset.clar) { CLAR[el.dataset.clar] = el.value; clearTimeout(clarTimer); clarTimer = setTimeout(() => saveClar(false), 900); }
+    else if (el.dataset.baa) { BAAF[el.dataset.baa] = el.type === "checkbox" ? el.checked : el.value; }
   });
   let searchTimer = null;
   function searchPayers(q) {
@@ -926,6 +1026,7 @@
   }
   document.addEventListener("change", async (ev) => {
     const el = ev.target;
+    if (el.dataset.baa && el.type === "checkbox") { BAAF[el.dataset.baa] = el.checked; return; }
     if (el.id === "roster") { set("providers.roster", el.checked); dirty = true; await saveNow(); render(true); return; }
     if (el.dataset.closed) {
       const d = el.dataset.closed; set(`practice.hours.${d}.closed`, el.checked);
@@ -991,6 +1092,10 @@
       try { const d = await api("DELETE", `/uploads/${t.dataset.unupload}`); absorb(d, false); render(true); } catch (e) { toast(e.message); }
       return;
     }
+    if (t.id === "baa-sign") return baaSign(t);
+    if (t.id === "baa-clear") { BAAF.drawn = null; const c = $("#baa-pad"); if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height); return; }
+    if (t.id === "baa-open") { step = 15; render(); return; }
+    if (t.id === "baa-back") { step = DONE; render(); return; }
     switch (t.id) {
       case "saveclar": return saveClar(true);
       case "next": return go(nextOf(step));
