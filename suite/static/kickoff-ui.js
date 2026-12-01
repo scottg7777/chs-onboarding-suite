@@ -42,7 +42,7 @@
   function recapPanel(S, o = {}) {
     const r = S.recap; if (!r) return "";
     const facts = [["🚀", "Project start", r.start_date ? longDate(r.start_date) : "As soon as this form is in"],
-      ...(r.provider_count ? [["👩‍⚕️", o.providerLabel || "Providers", r.provider_count]] : []),
+      ...(r.provider_count ? [["👩‍⚕️", o.providerLabel || "Providers", r.provider_count, r.provider_count_source === "hubspot" ? "from HubSpot" : ""]] : []),
       ...(r.payer_count ? [["🏥", "Insurance plans per provider", r.payer_count]] : []),
       ...(r.location ? [["📍", "Location", r.location]] : [])];
     const items = (r.line_items || []).map((x) => `<tr><td>${esc(x.name)}${x.qty && x.qty !== 1 ? ` <span class="muted">× ${x.qty}</span>` : ""}</td><td class="num">${money(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}</td></tr>`).join("");
@@ -54,7 +54,7 @@
     const hasBullets = Array.isArray(r.summary_bullets) && r.summary_bullets.some((x) => String(x || "").trim());
     return `<div class="recap" id="recap"><p class="eyebrow">Executive Summary</p>
       ${recapSummaryHtml(r)}
-      <div class="facts">${facts.map(([i, k, v]) => `<div class="fact"><span class="fi">${i}</span><div><small>${esc(k)}</small><b>${esc(v)}</b></div></div>`).join("")}</div>
+      <div class="facts">${facts.map(([i, k, v, src]) => `<div class="fact"><span class="fi">${i}</span><div><small>${esc(k)}</small><b>${esc(v)}</b>${src ? `<em class="fact-src">${esc(src)}</em>` : ""}</div></div>`).join("")}</div>
       ${!hasBullets && r.goals && r.goals.length ? `<h3>Your goals</h3><ul class="ticks">${r.goals.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
       ${!hasBullets && r.special_notes && r.special_notes.length ? `<h3>Things we'll keep in mind</h3><ul class="notes">${r.special_notes.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
       ${items ? `<details class="sold"><summary>What's included in your agreement</summary><table class="sold-t"><tbody>${items}</tbody></table></details>` : ""}
@@ -172,7 +172,7 @@
       const on = !none && sel.includes(npi);
       const name = r.name ? `<span class="rs-name">${esc(r.name)}</span>` : "";
       const addr = r.address ? `<span class="rs-addr">${esc(r.address)}</span>` : "";
-      const tax = r.taxonomy ? `<span class="rs-addr">${esc(r.taxonomy)}</span>` : "";
+      const tax = r.taxonomy ? `<span class="rs-tax"><span class="rs-lab">Specialty in the registry</span> ${esc(r.taxonomy)}</span>` : "";
       return `<button type="button" class="record-card" role="checkbox" aria-checked="${on}" data-record="${esc(npi)}">
         <span class="rs-check" aria-hidden="true"></span>
         <span class="rs-body"><b>Organization NPI ${esc(npi)}</b>${name}${addr}${tax}</span>
@@ -190,5 +190,34 @@
     </div>`;
   }
 
-  window.KickoffUI = { esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
+  /* Page-one practice locations: known/matched addresses as multi-select cards + "Other / add a location" with free text. */
+  function locationChoicesPanel(S, selected, other) {
+    const locs = Array.isArray(S.matched_locations) ? S.matched_locations : [];
+    if (!locs.length) return "";
+    const src = selected !== undefined ? selected : (S.answers && S.answers.practice_locations_selected);
+    const sel = Array.isArray(src) ? src.map(String) : [];
+    const oth = other !== undefined ? other : ((S.answers && S.answers.practice_locations_other) || "");
+    const otherOn = sel.includes("other");
+    const cards = locs.map((l) => {
+      const on = sel.includes(String(l.id));
+      const lab = l.label ? `<b>${esc(l.label)}</b><span class="rs-addr">${esc(l.address)}</span>` : `<b>${esc(l.address)}</b>`;
+      const srcl = l.source ? `<span class="rs-tax"><span class="rs-lab">Found in</span> ${esc(l.source)}</span>` : "";
+      return `<button type="button" class="record-card" role="checkbox" aria-checked="${on}" data-location="${esc(l.id)}">
+        <span class="rs-check" aria-hidden="true"></span><span class="rs-body">${lab}${srcl}</span></button>`;
+    }).join("");
+    return `<div class="record-select loc-select" id="location-select">
+      <p class="rs-prompt">Which practice location(s) will we be credentialing? <span class="hint">(Select all that apply)</span></p>
+      <div class="record-cards" role="group" aria-label="Which practice location(s) will we be credentialing?">
+        ${cards}
+        <button type="button" class="record-card other" role="checkbox" aria-checked="${otherOn}" data-location="other">
+          <span class="rs-check" aria-hidden="true"></span>
+          <span class="rs-body"><b>Other / add a location</b><span class="rs-addr">A different address, or an additional location</span></span>
+        </button>
+      </div>
+      ${otherOn ? `<div class="field loc-other"><label for="loc-other">Address of the other location(s)</label>
+        <textarea id="loc-other" data-path="practice_locations_other" maxlength="1000" placeholder="Street, city, state, ZIP (one per line)">${esc(oth)}</textarea></div>` : ""}
+    </div>`;
+  }
+
+  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
 })();

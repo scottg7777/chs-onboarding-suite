@@ -297,8 +297,8 @@ def tx() -> Iterator[sqlite3.Connection]:
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "cred_submissions": ["matched_records_selected"],
-    "cred_clarifications": ["records_json"],
+    "cred_submissions": ["matched_records_selected", "practice_locations_selected", "practice_locations_other"],
+    "cred_clarifications": ["records_json", "locations_json"],
     # Jotform "Provider Questionnaire - Onboarding" parity (provider home street is encrypted in cred_secure)
     "cred_providers": ["gender", "birth_city", "birth_state", "birth_country", "home_city", "home_state", "home_zip",
                        "practice_locations", "practice_locations_detail", "cds_yn", "cds_number", "cds_state", "cds_exp",

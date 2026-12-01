@@ -209,3 +209,73 @@ def test_single_matched_record_is_still_selectable():
         assert st2["answers"]["matched_records_selected"] == ["1234567893"]
     finally:
         a.delete(f"/cred/api/admin/submissions/{p['id']}", params={"confirm": "DELETE"})
+
+
+# --------------------------------------------------------------------------- fixes 2 + 5: address clean-up and location choices
+def test_address_is_deduped_and_taxonomy_is_its_own_field():
+    from cred_app.matched_records import clean_address, normalize_record, split_address_taxonomy
+    assert clean_address("1050 CHINOE RD SUITE 203, SUITE 203, LEXINGTON, KY 40502") == "1050 CHINOE RD SUITE 203, LEXINGTON, KY 40502"
+    addr, tax = split_address_taxonomy("1 Test Way, Testville, WA 98000, Counselor, Mental Health")
+    assert addr == "1 Test Way, Testville, WA 98000" and tax == "Counselor, Mental Health"
+    rec = normalize_record({"npi": "1234567893", "name": "X", "address": "1 Test Way, Testville, WA 98000, Family Medicine"})
+    assert rec["address"] == "1 Test Way, Testville, WA 98000" and rec["taxonomy"] == "Family Medicine"
+
+
+def test_collect_locations_dedupes_and_needs_a_location_question():
+    from cred_app.matched_records import OTHER, collect_locations, normalize_location_selected
+    q = {"qkey": "practice_location", "topic": "Location", "question": "Is 1 Test Way, Testville, WA 98000 your practice location, and is it the only location we'll be credentialing?"}
+    recs = [{"npi": "1234567893", "name": "X", "address": "1 TEST WAY, Testville, WA 98000"}, {"npi": "1245319599", "name": "X", "address": "2 Test Way, Testville, WA 98000"}]
+    locs = collect_locations([q], recs)
+    assert len(locs) == 2                                  # same address from question + record merges
+    assert collect_locations([], recs) == []               # no location question: no location cards
+    ids = {l["id"] for l in locs}
+    assert normalize_location_selected([locs[0]["id"], "bogus", OTHER], ids) == [locs[0]["id"], OTHER]
+
+
+def test_practice_location_choices_persist_and_export():
+    s = _sync()
+    hs = str(random.randint(10**11, 10**12 - 1))
+    deal = 970_000_000 + random.randint(0, 999_999)
+    r = s.post("/api/sync/provision", json={
+        "deal_id": deal, "hubspot_deal_id": hs, "source": "pending_cw", "is_test": True, "credentialing_sold": True,
+        "practice_name": "Synthetic Location Clinic LLC", "contact_name": "Test Person", "contact_email": "loc.test@example.com",
+        "clarifications": [{"key": "practice_location", "topic": "Location",
+                            "question": "Is 1 Test Way, Testville, WA 98000 your practice location, and is it the only location we'll be credentialing?",
+                            "locations": [{"address": "1 Test Way, Testville, WA 98000", "label": "Practice location in the NPI Registry", "source": "NPI Registry"},
+                                          {"address": "9 Side St, Testville, WA 98001", "label": "Another location in the NPI Registry", "source": "NPI Registry"}]}]})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    token, sid = p["link"].rsplit("/", 1)[1], p["id"]
+    a = _admin()
+    c = httpx.Client(base_url=f"{BASE}/cred", timeout=60)
+    try:
+        st = c.get(f"/api/f/{token}").json()
+        locs = st["matched_locations"]
+        assert [l["address"] for l in locs] == ["1 Test Way, Testville, WA 98000", "9 Side St, Testville, WA 98001"]
+        assert st["answers"]["practice_locations_selected"] == []
+        assert [q for q in st["clarifications"] if q.get("input") == "locations"] and not [q for q in st["clarifications"] if q.get("input") not in ("locations",)]
+        ans = st["answers"]
+        ans["practice_locations_selected"] = [locs[1]["id"], "other", "bogus"]
+        ans["practice_locations_other"] = "77 Other Ave, Elsewhere, WA 98002"
+        st2 = c.put(f"/api/f/{token}/answers", json={"answers": ans, "step": 0}).json()
+        assert st2["answers"]["practice_locations_selected"] == [locs[1]["id"], "other"]
+        assert st2["answers"]["practice_locations_other"] == "77 Other Ave, Elsewhere, WA 98002"
+        detail = a.get(f"/cred/api/admin/submissions/{sid}").json()
+        assert detail["answers"]["practice_locations_selected"] == [locs[1]["id"], "other"]
+        q = next(q for q in detail["clarifications"] if q["qkey"] == "practice_location")
+        assert q["status"] == "answered" and "9 Side St" in q["answer"] and "77 Other Ave" in q["answer"]
+        x = a.get(f"/cred/api/admin/submissions/{sid}/submission.xlsx")
+        wb = load_workbook(io.BytesIO(x.content), data_only=True)
+        group = {ws.value: wb["Group"].cell(ws.row, 2).value for ws in wb["Group"]["A"] if ws.value}
+        assert "9 Side St" in (group.get("Practice locations confirmed") or "") and "77 Other Ave" in (group.get("Practice locations confirmed") or "")
+        # typing an address alone counts as "Other"; clearing everything reopens the question
+        ans["practice_locations_selected"], ans["practice_locations_other"] = [], "5 Typed Rd, Town, WA 98003"
+        st3 = c.put(f"/api/f/{token}/answers", json={"answers": ans, "step": 0}).json()
+        assert st3["answers"]["practice_locations_selected"] == ["other"]
+        ans["practice_locations_selected"], ans["practice_locations_other"] = [], ""
+        st4 = c.put(f"/api/f/{token}/answers", json={"answers": ans, "step": 0}).json()
+        assert st4["answers"]["practice_locations_selected"] == [] and st4["answers"]["practice_locations_other"] == ""
+        q = next(q for q in a.get(f"/cred/api/admin/submissions/{sid}").json()["clarifications"] if q["qkey"] == "practice_location")
+        assert q["status"] == "open"
+    finally:
+        a.delete(f"/cred/api/admin/submissions/{sid}", params={"confirm": "DELETE"})

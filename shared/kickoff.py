@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS ix_{P}pay_sub ON {P}_payments(submission_id)
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT"},
+    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT"},
     "payments": {"paid_cents": "INTEGER", "paid_option": "TEXT"},
     "billing": {"payment_option": "TEXT", "payment_option_at": "TEXT", "quick_pay_percent": "REAL", "quick_pay_deadline": "TEXT",
                 "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT"},
@@ -239,7 +239,8 @@ class Kickoff:
         if not rc or not rc["published"]:
             return None
         return {"summary": rc["summary"] or "", "summary_bullets": _jl(rc.get("summary_bullets_json")), "goals": _jl(rc["goals_json"]), "special_notes": _jl(rc["special_notes_json"]),
-                "start_date": rc["start_date"], "provider_count": rc["provider_count"], "payer_count": rc["payer_count"], "location": rc["location"] or "",
+                "start_date": rc["start_date"], "provider_count": rc["provider_count"], "provider_count_source": rc.get("provider_count_source") or "",
+                "payer_count": rc["payer_count"], "location": rc["location"] or "",
                 "line_items": _jl(rc["line_items_json"]), "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
                 "terms": _jl(rc["terms_text_json"]), "confirmed": rc["customer_confirmed"] or "", "correction": rc["customer_correction"] or "",
                 "billing_home": rc.get("billing_home") or self.app}
@@ -296,6 +297,7 @@ class Kickoff:
                 "goals_json": json.dumps(_strs(rc.get("goals"))),
                 "special_notes_json": json.dumps(_strs(rc.get("special_notes"))), "start_date": _dstr(rc.get("start_date")) or None,
                 "provider_count": pc if isinstance(pc, int) and 0 < pc < 1000 else None,
+                "provider_count_source": (_s(rc.get("provider_count_source"), 20).lower() if _s(rc.get("provider_count_source"), 20).lower() in ("qwilr", "hubspot") else None),
                 "payer_count": rc.get("payer_count") if isinstance(rc.get("payer_count"), int) and 0 < rc["payer_count"] < 500 else None,
                 "location": _s(rc.get("location"), 120), "line_items_json": json.dumps(items),
                 "one_time_total": num("one_time_total"), "recurring_monthly": num("recurring_monthly"),
@@ -428,7 +430,7 @@ class Kickoff:
         out = {"app": self.app, "stripe_mode": billing.stripe_mode(), "webhook_configured": bool(billing.stripe_webhook_secret()), "billing": b_out,
                "recap": None, "payments": self.payments_rows(sub_id), "quick_pay": self.quick_pay(sub_id)}
         if rc:
-            out["recap"] = {k: rc.get(k) for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "payer_count",
+            out["recap"] = {k: rc.get(k) for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "provider_count_source", "payer_count",
                                                    "location", "one_time_total", "recurring_monthly", "accepted", "accepted_at", "published",
                                                    "customer_confirmed", "customer_correction", "confirmed_at", "source", "pushed_at", "billing_home")}
             out["recap"]["billing_home"] = out["recap"]["billing_home"] or self.app

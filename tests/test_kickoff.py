@@ -203,3 +203,17 @@ def test_lookups_and_rename(form):
     assert "Credentialing Kickoff" in html and "Cred Implementation" not in html
     js = httpx.get(f"{BASE}/cred/static/wizard.js").text
     assert "const ORDER = [1, 4, 7, 2, 3, 5, 6]" in js and "data-yn" in js
+
+
+def test_recap_provider_count_source_is_kept_and_shown_to_admin(form):
+    s, a = _sync(), form["admin"]
+    rec = dict(RECAP, provider_count=8, provider_count_source="hubspot")
+    assert s.post("/api/sync/deal-recap", json={"deal_id": form["deal"], "publish": True, "recap": rec}).status_code == 200
+    c = httpx.Client(base_url=f"{BASE}/cred", timeout=60)
+    st = c.get(f"/api/f/{form['token']}").json()
+    assert st["recap"]["provider_count"] == 8 and st["recap"]["provider_count_source"] == "hubspot"
+    b = a.get(f"/cred/api/admin/submissions/{form['id']}").json()["billing"]
+    assert b["recap"]["provider_count_source"] == "hubspot"
+    rec = dict(RECAP, provider_count=2, provider_count_source="qwilr")
+    s.post("/api/sync/deal-recap", json={"deal_id": form["deal"], "publish": True, "recap": rec})
+    assert c.get(f"/api/f/{form['token']}").json()["recap"]["provider_count_source"] == "qwilr"

@@ -29,10 +29,15 @@ def L(v):
     return LABELS.get(v, v or "")
 
 
-def _matched_selected(a: dict) -> str:
+def _matched_selected(a: dict, records: list | None = None) -> str:
     from . import matched_records as mrec
     sel = a.get("matched_records_selected")
-    return mrec.format_selected(sel)
+    return mrec.format_selected(sel, records)
+
+
+def _locations_selected(a: dict, locations: list | None = None) -> str:
+    from . import matched_records as mrec
+    return mrec.format_locations_selected(a.get("practice_locations_selected"), a.get("practice_locations_other") or "", locations)
 
 
 def _d(iso: str | None) -> dt.date | None:
@@ -235,7 +240,8 @@ def submission_xlsx(b: dict) -> bytes:
              ("Business license", f"{L(bu['license'])} {bu['license_number']} {bu['license_state']} exp {bu['license_exp']}".strip()),
              ("Specialty", bu["specialty"]), ("Opening date", bu["opening_date"]),
              ("Group NPI (Type 2)", bu["type2_npi"] if bu["npi_status"] == "have" else L(bu["npi_status"])),
-             ("Matched public records selected", _matched_selected(a)),
+             ("Matched public records selected", _matched_selected(a, b.get("matched_records"))),
+             ("Practice locations confirmed", _locations_selected(a, b.get("matched_locations"))),
              ("EHR", bu["ehr"]),
              ("Billing", bu["billing_agency"]),
              ("Authorized signer", (f"Owner {int(sg['mode']) + 1}" if (sg.get("mode") or "").isdigit() else f"{sg['name']}, {sg['title']} | {sg['email']} | {sg['phone']}")),

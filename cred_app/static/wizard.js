@@ -169,16 +169,20 @@
   function clarPanel() {
     const all = S.clarifications || [];
     const recs = S.matched_records || [];
-    const qs = all.filter((q) => q.input !== "records");
+    const locs = S.matched_locations || [];
+    const qs = all.filter((q) => q.input !== "records" && q.input !== "locations");
     const sel = Array.isArray(get("matched_records_selected")) ? get("matched_records_selected") : [];
     const recOpen = recs.length && !(sel.length);
-    if (!qs.length && !recs.length) return "";
-    const left = qs.filter((q) => q.status !== "answered").length + (recOpen ? 1 : 0);
+    const lsel = Array.isArray(get("practice_locations_selected")) ? get("practice_locations_selected") : [];
+    const locOpen = locs.length && !(lsel.length) && !String(get("practice_locations_other") || "").trim();
+    if (!qs.length && !recs.length && !locs.length) return "";
+    const left = qs.filter((q) => q.status !== "answered").length + (recOpen ? 1 : 0) + (locOpen ? 1 : 0);
     const textQs = qs.map((q) => `<div class="field"><label for="clar-${q.id}">${esc(q.question)}</label>${q.context ? `<div class="hint">${esc(q.context)}</div>` : ""}
         <textarea id="clar-${q.id}" data-clar="${q.id}" maxlength="1000" placeholder="Your answer">${esc(CLAR[q.id] ?? q.answer ?? "")}</textarea></div>`).join("");
     return `<div class="callout clar" id="clar"><b>A few details to confirm</b>${left ? ` <span class="pill bad">${left} open</span>` : ' <span class="pill ok">All answered</span>'}
       <p class="hint">We matched what you shared with us during the sales process to public records (like the NPI Registry). A quick answer to each question below helps us get your enrollments right the first time. Your answers save automatically.</p>
       ${KUI.matchedRecordsPanel(S, get("matched_records_selected"))}
+      ${KUI.locationChoicesPanel(S, get("practice_locations_selected"), get("practice_locations_other"))}
       ${textQs}
       ${qs.length ? `<div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="saveclar">Save my answers</button></div>` : ""}</div>`;
   }
@@ -191,6 +195,14 @@
     }
     set("matched_records_selected", cur);
     dirty = true; await saveNow(); render(true);
+  }
+  async function toggleLocation(id) {
+    let cur = (Array.isArray(get("practice_locations_selected")) ? get("practice_locations_selected") : []).map(String);
+    cur = cur.includes(id) ? cur.filter((x) => x !== id) : cur.concat([id]);
+    set("practice_locations_selected", cur);
+    if (id === "other" && !cur.includes("other")) set("practice_locations_other", "");
+    dirty = true; await saveNow(); render(true);
+    if (id === "other" && cur.includes("other")) { const t = document.getElementById("loc-other"); if (t) t.focus(); }
   }
   async function saveClar(showToast) {
     clearTimeout(clarTimer);
@@ -690,6 +702,7 @@
     }
     if (t.dataset.roster) { set("providers.roster", t.dataset.roster === "Y"); dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.record) { await toggleRecord(t.dataset.record); return; }
+    if (t.dataset.location) { await toggleLocation(t.dataset.location); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
     if (t.dataset.pay || t.dataset.payfull) return startPay(t);
     if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }
