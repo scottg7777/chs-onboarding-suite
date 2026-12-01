@@ -36,6 +36,18 @@ def test_landing_health_and_prefix_redirects():
     assert c.get("/rcm/api/admin/me").status_code == 401 and c.get("/cred/api/admin/me").status_code == 401
 
 
+def test_welcome_intro_line():
+    """First-page lead on both wizards is the short project-gathering sentence (t304u)."""
+    c = client()
+    wanted = "This form is designed to start gathering the information needed to complete your project."
+    old = ("This form collects everything Continuant Healthcare Solutions needs",
+           "This form collects what Continuant Healthcare Solutions needs to set up billing")
+    for app in ("cred", "rcm"):
+        body = c.get(f"/{app}/static/wizard.js").text
+        assert body.count(wanted) == 1, app
+        assert all(s not in body for s in old), app
+
+
 def test_static_paths_are_prefixed():
     c = client()
     for app in ("rcm", "cred"):

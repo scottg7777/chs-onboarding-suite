@@ -233,7 +233,7 @@
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
       return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Credentialing Kickoff</p><h1>Welcome${who}!</h1>
-        <p class="lead">This form collects everything Continuant Healthcare Solutions needs to enroll your group and providers with Medicare, Medicaid and commercial insurance plans.</p>
+        <p class="lead">This form is designed to start gathering the information needed to complete your project.</p>
         ${recapPanel()}
         ${clarPanel()}
         <p>We start with the quick, click-to-answer questions and save the paperwork for last. Most questions are a simple <b>Yes</b> or <b>No</b>. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>

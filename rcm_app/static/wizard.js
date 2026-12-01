@@ -137,7 +137,7 @@
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
       return `<div class="emoji">👋</div><p class="eyebrow">RCM Onboarding</p><h1>Welcome${who}!</h1>
-        <p class="lead">This form collects what Continuant Healthcare Solutions needs to set up billing for your practice. Most questions are quick Yes/No clicks, and we start with the easiest ones.</p>
+        <p class="lead">This form is designed to start gathering the information needed to complete your project.</p>
         ${KUI.recapPanel(S, { note: recapNote, providerLabel: "Providers" })}
         <p>You do not have to finish in one sitting. Your answers save automatically, and you can come back any time with your private link below. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
