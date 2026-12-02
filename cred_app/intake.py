@@ -25,7 +25,7 @@ from typing import Any
 from . import db
 
 PHASES = ("consulting", "credentialing", "rcm")
-PHASE_LABEL = {"consulting": "Consulting", "credentialing": "Credentialing", "rcm": "Revenue Cycle Management (billing)"}
+PHASE_LABEL = {"identity": "Customer identity", "payment": "First payment", "agreement": "Agreement", "consulting": "Consulting", "credentialing": "Credentialing", "rcm": "Revenue Cycle Management (billing)"}
 PRODUCT_WORD = {"consulting": "consulting", "credentialing": "credentialing", "rcm": "billing"}
 
 SCHEMA = """
@@ -71,11 +71,14 @@ CREATE TABLE IF NOT EXISTS intake_legacy_links (    -- old per-app records folde
 """
 
 # ------------------------------------------------------------------ sections (ids are stored in current_step; never reuse)
-# identity 11-14, consulting 21, credentialing 1-7 (the Credentialing Kickoff ids), RCM 31-34. 0 welcome, 8 review, 9 done.
+# identity basics 10, first payment 16, then BAA 15, remaining identity 11-14, consulting 21,
+# credentialing 1-7, RCM 31-34. 0 welcome / purchase confirmation, 8 review, 9 done.
 SECTIONS = {
+    10: ("identity", "Identity basics"),
+    16: ("payment", "First payment"),
     11: ("identity", "Practice identity"), 12: ("identity", "Owners & contacts"), 13: ("identity", "Locations & addresses"),
     14: ("identity", "Tax ID & documents"),
-    15: ("agreement", "Business Associate Agreement"),   # HIPAA BAA, every deal (when a BAA template is loaded); see baa.py
+    15: ("agreement", "Business Associate Agreement"),   # after the official-customer milestone; see baa.py
     21: ("consulting", "Consulting goals"),
     1: ("credentialing", "Your situation"), 2: ("credentialing", "Credentialing details"), 3: ("credentialing", "Owner details"),
     4: ("credentialing", "Hours & proof of location"), 5: ("credentialing", "Insurance & banking"), 6: ("credentialing", "Providers"),
@@ -183,9 +186,9 @@ def baa_on() -> bool:
 
 
 def section_order(it: dict) -> list[int]:
-    # The BAA comes right after Section 1 (it is filled from Section 1) and before any product section: it has to be in place
-    # before Continuant Healthcare Solutions receives PHI for any product (credentialing data, billing data).
-    out = [11, 12, 13, 14] + ([15] if baa_on() else [])
+    # Early milestone first: identity basics + first payment. The BAA follows the official-customer
+    # gate (it is filled from identity basics) and comes before remaining identity and any product section.
+    out = [10, 16] + ([15] if baa_on() else []) + [11, 12, 13, 14]
     if it.get("sold_consulting"):
         out.append(21)
     if it.get("sold_credentialing"):
@@ -235,6 +238,14 @@ def is_identity_path(path: str) -> bool:
 
 def step_of(path: str, it: dict) -> int:
     from .validation import step_of as cred_step_of
+    # Identity basics (official-customer minimum) are collected on step 10.
+    if path.startswith(("contact.", "business.legal_name", "business.dba_yn", "business.dba_name",
+                        "business.npi_status", "business.type2_npi", "situation.ein_registered", "business.tin",
+                        "milestone.")):
+        return 10
+    if path.startswith(("locations.0.street1", "locations.0.street2", "locations.0.city", "locations.0.state",
+                        "locations.0.zip", "locations.0.county")):
+        return 10
     if path.startswith(("contact.", "business.legal_name", "business.entity_type", "business.dba", "business.specialty",
                         "business.npi_status", "business.type2_npi", "uploads.dba_proof")):
         return 11

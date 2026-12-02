@@ -712,7 +712,8 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
             "invited_practice": r["invited_practice"] or "", "invited_contact_name": r["invited_contact_name"] or "",
             "clarifications": clarifications(row["id"], customer_only=True), "matched_records": matched_records_for(row["id"]),
             "matched_locations": matched_locations_for(row["id"]), "recap": recap_public(row["id"]),
-            "payments": payments_public(row["id"]), "lookups": {"usps": lookups.usps_enabled()}, **ev}
+            "payments": payments_public(row["id"]), "lookups": {"usps": lookups.usps_enabled()},
+            "milestone": _milestone_public(row["id"], it, a), **ev}
 
 
 def matched_records_for(sub_id: int) -> list[dict]:
@@ -1525,7 +1526,8 @@ def intake_admin(sub_id: int) -> dict | None:
             "phases": db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                              (it["id"],)),
             "sections": intake.sections_public(it), "consulting": intake.consulting_answers(it) if it["sold_consulting"] else None,
-            "rcm": rd, "migrated_from": mig, "baa": baa_admin(it)}
+            "rcm": rd, "migrated_from": mig, "baa": baa_admin(it),
+            "milestone": _milestone_public(sub_id, it, intake.enrich_answers(it, load_answers(sub_id)[0]))}
 
 
 @app.get("/api/admin/submissions")
@@ -2812,6 +2814,14 @@ async def admin_restore_answers(request: Request, sub_id: int):
             "secure_restored": restored_secure, "rcm_snapshot_applied": rcm_restored, "save": {k: out.get(k) for k in ("leaf_count", "removed", "history_id")}}
 
 
+def _milestone_feed(it: dict, host: dict) -> dict:
+    from . import milestone
+    a, _ = load_answers(it["host_submission_id"]) if it.get("host_submission_id") else ({}, None)
+    a = intake.enrich_answers(it, a)
+    tin = "business.tin" in set(secure_map(it["host_submission_id"])) if it.get("host_submission_id") else False
+    return milestone.feed_fields(it, a, recap_public(it["host_submission_id"]), payments_public(it["host_submission_id"]), tin)
+
+
 @app.get("/api/sync/intakes")
 def sync_intakes(request: Request):
     """Feed for the box: every unified intake with its phases (no answers, no tokens)."""
@@ -2826,6 +2836,7 @@ def sync_intakes(request: Request):
                      "is_test": bool(it["is_test"]), "identity_verified_at": it["identity_verified_at"], "submitted_at": it["submitted_at"],
                      "phases": db.all("SELECT phase, seq, status, data_complete_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                                       (it["id"],)), "baa": baa_feed(it),
+                     "milestone": _milestone_feed(it, host),
                      "answers": answer_stats(it["host_submission_id"])})
     return {"generated_at": iso(now()), "intakes": out}
 
@@ -2899,6 +2910,14 @@ def _on_published(sub_id: int, vals: dict) -> None:
         db.execute("UPDATE cred_submissions SET providers_expected = COALESCE(providers_expected, ?) WHERE id = ?", (vals["provider_count"], sub_id))
 
 
+def _milestone_public(sub_id: int, it, a) -> dict | None:
+    if not it:
+        return None
+    from . import milestone
+    tin = "business.tin" in set(secure_map(sub_id))
+    return milestone.snapshot(it, a, recap_public(sub_id), payments_public(sub_id), tin)
+
+
 def recap_public(sub_id: int) -> dict | None:
     return KB.recap_public(sub_id)
 
@@ -2917,7 +2936,7 @@ def apply_recap(sub_id: int, b: dict, deal_id: int | None, hs_id: str) -> dict:
 
 _kick.install_routes(app, KB, _kick.SimpleNamespace(
     limit=limit, sub_by_token=sub_by_token, row=_row, public_state=public_state, require_admin=require_admin, require_sync=require_sync,
-    sub=_sub, json=_json, base_url=base_url, mount=MOUNT_PREFIX, title="Credentialing Kickoff",
+    sub=_sub, json=_json, base_url=base_url, mount=MOUNT_PREFIX, title="Credentialing Kickoff", fwd_ip=_fwd_ip,
     practice=lambda r: r["legal_name"] or r["invited_practice"] or "Your practice",
     email=lambda r: r["contact_email"] or r["invited_contact_email"] or None,
     sub_for_deal=_sub_for_deal, on_published=_on_published))

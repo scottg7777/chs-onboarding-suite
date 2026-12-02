@@ -304,7 +304,7 @@ class Kickoff:
                 "location": rc["location"] or "",
                 "line_items": items, "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
                 "terms": _jl(rc["terms_text_json"]), "confirmed": rc["customer_confirmed"] or "", "correction": rc["customer_correction"] or "",
-                "billing_home": rc.get("billing_home") or self.app}
+                "confirmed_at": rc.get("confirmed_at"), "billing_home": rc.get("billing_home") or self.app}
 
     def payments_public(self, sub_id: int) -> dict | None:
         rc = self.recap_row(sub_id)
@@ -532,6 +532,22 @@ class Kickoff:
         if ok:
             self.billing_upsert(sid, first_invoice_id=inv.get("id"), first_invoice_url=inv.get("hosted_invoice_url") or None,
                                 first_invoice_cents=charged, first_invoice_kind=kind, first_invoice_paid_at=t)
+            try:
+                from cred_app import intake, milestone
+                from cred_app.main import recap_public, payments_public, load_answers, secure_map
+                it = intake.by_host(sid)
+                if it:
+                    a, _ = load_answers(sid)
+                    a = intake.enrich_answers(it, a)
+                    tin = "business.tin" in set(secure_map(sid))
+                    before = it.get("customer_confirmed_at")
+                    snap = milestone.snapshot(it, a, recap_public(sid), payments_public(sid), tin)
+                    milestone.maybe_confirm(it, snap)
+                    row = intake.by_host(sid)
+                    if row and row.get("customer_confirmed_at") and not before:
+                        self.audit(sid, "system", "customer_confirmed", "official customer milestone reached")
+            except Exception:
+                pass
         return ok
 
     # ------------------------------------------------------------------ admin view
@@ -586,9 +602,20 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
         b = await H.json(request)
         yn = _s(b.get("confirmed"), 1).upper()
         yn = yn if yn in ("Y", "N") else ""
-        K.db.execute(f"UPDATE {K.t('deal_recap')} SET customer_confirmed = ?, customer_correction = ?, confirmed_at = ? WHERE submission_id = ?",
-                     (yn or None, _s(b.get("correction"), 2000) or None, K.iso(K.now()) if yn else None, row["id"]))
-        K.audit(row["id"], "customer", "recap_confirmed", yn or "cleared")
+        ip = (getattr(H, "fwd_ip", None) or (lambda _r: ""))(request)
+        K.db.execute(f"UPDATE {K.t('deal_recap')} SET customer_confirmed = ?, customer_correction = ?, confirmed_at = ?, confirmed_ip = ? WHERE submission_id = ?",
+                     (yn or None, _s(b.get("correction"), 2000) or None, K.iso(K.now()) if yn else None, ip or None if yn else None, row["id"]))
+        K.audit(row["id"], "customer", "recap_confirmed", (yn or "cleared") + (f" ip={ip}" if ip else ""))
+        if yn == "N":
+            try:
+                from cred_app import intake, milestone
+                it = intake.by_host(row["id"])
+                if it:
+                    milestone.mark_purchase_flagged(it)
+            except Exception:
+                pass
+        if yn == "Y":
+            _stamp_milestone(row["id"], request)
         return H.public_state(H.row(row["id"]), request)
 
     def pay_urls(request: Request) -> tuple[str, str]:
@@ -648,6 +675,48 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
                          stripe_customer_id=inv.get("customer") if isinstance(inv.get("customer"), str) else bill.get("stripe_customer_id"))
         K.audit(row["id"], "customer", "invoice_created", kind)
         return {"url": url, "invoice_id": inv.get("id"), "amount_due": inv.get("amount_due") or total, "kind": kind}
+
+    def _stamp_milestone(sub_id: int, request: Request):
+        """If purchase + identity basics + payment step are done, stamp customer_confirmed_at (idempotent)."""
+        try:
+            from cred_app import intake, milestone
+            from cred_app.main import recap_public, payments_public, load_answers, secure_map
+        except Exception:
+            return
+        it = intake.by_host(sub_id)
+        if not it:
+            return
+        a, _ = load_answers(sub_id)
+        a = intake.enrich_answers(it, a)
+        tin = "business.tin" in set(secure_map(sub_id))
+        snap = milestone.snapshot(it, a, recap_public(sub_id), payments_public(sub_id), tin)
+        before = it.get("customer_confirmed_at")
+        milestone.maybe_confirm(it, snap)
+        row = intake.by_host(sub_id)
+        if row and row.get("customer_confirmed_at") and not before:
+            K.audit(sub_id, "system", "customer_confirmed", "official customer milestone reached")
+
+    @app.post("/api/f/{token}/invoice/skip")
+    async def skip_first_invoice(request: Request, token: str):
+        """Customer chose not to pay the first invoice now (forgoes the early-pay discount). The team sends the invoice later."""
+        H.limit(request, "wizard")
+        row = H.sub_by_token(request, token)
+        from cred_app import intake, milestone
+        it = intake.by_host(row["id"])
+        if not it:
+            raise HTTPException(404, "This form has no first-payment step.")
+        milestone.mark_payment_skipped(it)
+        K.audit(row["id"], "customer", "invoice_skipped", "skip payment for now")
+        _stamp_milestone(row["id"], request)
+        return H.public_state(H.row(row["id"]), request)
+
+    @app.post("/api/f/{token}/milestone/acknowledge")
+    async def acknowledge_milestone(request: Request, token: str):
+        """Called when the customer continues from the first-payment step (paid, skipped, or nothing due)."""
+        H.limit(request, "wizard")
+        row = H.sub_by_token(request, token)
+        _stamp_milestone(row["id"], request)
+        return H.public_state(H.row(row["id"]), request)
 
     @app.post("/api/f/{token}/pay-in-full/checkout")
 

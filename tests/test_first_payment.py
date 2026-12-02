@@ -192,7 +192,10 @@ def test_customer_page_shows_only_first_payment_and_invoice_will_be_sent(form):
     js = httpx.get(f"{BASE}/suite-static/kickoff-ui.js").text
     assert "Your first invoice" in js and "Invoice will be sent" in js
     assert "Monthly fees ($" not in js and "do not start until" not in js
-    assert c.post(f"/api/f/{tok}/invoice/create", json={"kind": "first_payment"}).status_code == 503
+    created = c.post(f"/api/f/{tok}/invoice/create", json={"kind": "first_payment"})
+    assert created.status_code in (200, 503)   # 503 when Stripe is off; 200 in Stripe TEST mode (never emails)
+    if created.status_code == 200:
+        assert created.json().get("url") and created.json().get("invoice_id")
     # Talami-like: raw "due upon signature" must be stored so we don't treat the MSA 25-30% range as ambiguous
     s.post("/api/sync/deal-recap", json={"deal_id": form["deal"], "recap": _recap_from(TALAMI)})
     fp = c.get(f"/api/f/{tok}").json()["payments"]["first_payment"]

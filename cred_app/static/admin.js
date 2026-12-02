@@ -97,7 +97,17 @@
     html += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" type="button">${l}</button>`).join("")}</div>`;
     if (tab === "deal" && d.intake) {
       const it = d.intake, r = it.rcm;
-      html += `<div class="review-sec"><h3>One managed project: ${esc(it.products_phrase)}</h3>${kv([["Products (phase order)", it.products.join(" → ")], ["Deal id", it.deal_id || "—"], ["Intake status", it.status], ["Identity verified", local(it.identity_verified_at)], ["Submitted", local(it.submitted_at)], ["Built from older forms", it.migrated_from ? Object.entries(it.migrated_from).filter(([k]) => ["cred", "rcm"].includes(k)).map(([k, v]) => `${k} #${v}`).join(", ") : "—"]])}
+      const ms = it.milestone || {};
+      const pay = ms.payment || {};
+      const yn = (v, at) => v ? `Yes${at ? " · " + local(at) : ""}` : "No";
+      html += `<div class="review-sec"><h3>Official customer milestone</h3>${kv([
+        ["Purchase confirmed", ms.purchase_flagged ? `Flagged (does not block)${ms.purchase_flagged_at ? " · " + local(ms.purchase_flagged_at) : ""}` : yn(ms.purchase_confirmed, ms.purchase_confirmed_at)],
+        ["Identity basics", ms.identity_basics ? "Complete" : (ms.identity_basics_missing && ms.identity_basics_missing.length ? "Still needed: " + ms.identity_basics_missing.join(", ") : "Incomplete")],
+        ["First payment", (pay.label || "—") + (pay.at ? " · " + local(pay.at) : "")],
+        ["Customer confirmed", yn(ms.customer_confirmed, ms.customer_confirmed_at)],
+        ["Gate ready", ms.gate_ready ? "Yes — waiting for box sync to create/link the customer & project" : "Not yet"],
+      ])}</div>
+        <div class="review-sec"><h3>One managed project: ${esc(it.products_phrase)}</h3>${kv([["Products (phase order)", it.products.join(" → ")], ["Deal id", it.deal_id || "—"], ["Intake status", it.status], ["Identity verified", local(it.identity_verified_at)], ["Submitted", local(it.submitted_at)], ["Built from older forms", it.migrated_from ? Object.entries(it.migrated_from).filter(([k]) => ["cred", "rcm"].includes(k)).map(([k, v]) => `${k} #${v}`).join(", ") : "—"]])}
         <div class="tablewrap"><table class="tasks"><thead><tr><th>#</th><th>Phase</th><th>Status</th><th>Data complete</th></tr></thead><tbody>${it.phases.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.phase === "rcm" ? "RCM (billing)" : p.phase[0].toUpperCase() + p.phase.slice(1))}</td><td>${esc(p.status)}</td><td>${local(p.data_complete_at)}</td></tr>`).join("")}</tbody></table></div>
         <p class="muted">Sections shown to the customer: ${it.sections.map((x) => esc(x.title)).join(" · ")}</p></div>`;
       if (r) html += `<div class="review-sec"><h3>RCM (billing) phase</h3>${kv([["RCM record", `#${r.id} · ${r.status} · ${r.completeness_pct}%`], ["Go-live", md(r.go_live_date)], ["TIN on RCM record", r.tin_on_file ? "Yes (encrypted)" : "No"], ["Treats Medicare", Lb(r.answers.group.treats_medicare)], ["Bills under", r.answers.group.billing_npi_mode || "—"], ["Clearinghouse", r.answers.systems.clearinghouse_name || Lb(r.answers.systems.uses_clearinghouse)], ["Objectives", (r.answers.billing.objectives || []).filter(Boolean).join("; ")], ["In network today", r.answers.payers.in_network_text]])}

@@ -21,7 +21,7 @@
   const rank = (s) => (inSec(s) ? ORDER.indexOf(s) + 1 : s === 0 ? 0 : s);
   const nextOf = (s) => (s === 0 ? ORDER[0] : inSec(s) ? (ORDER[ORDER.indexOf(s) + 1] ?? REVIEW) : REVIEW);
   const prevOf = (s) => (s === REVIEW ? LAST : inSec(s) ? (ORDER[ORDER.indexOf(s) - 1] ?? 0) : 0);
-  const PHASE_NAME = { identity: "Customer identity & locations", agreement: "Agreement", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
+  const PHASE_NAME = { identity: "Customer identity", payment: "First payment", agreement: "Agreement", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
   const eb = (s) => `<p class="eyebrow">${IM ? esc(PHASE_NAME[PH[s]] || "") + " · " : ""}Section ${rank(s)} of ${ORDER.length}</p>`;
   function setupIntake() {
     IM = S.intake || null;
@@ -299,9 +299,11 @@
   // ----------------------------------------------------------------- "here's what we heard" recap (signed Qwilr proposal)
   const longDate = KUI.longDate;
   let recapNote = null, recapTimer = null;
+  let purchaseAgree = false;
   const recapPanel = () => KUI.recapPanel(S, { note: recapNote, providerLabel: credSold() ? "Providers to credential" : "Providers" });
+  const purchasePanel = () => KUI.purchasePanel(S, { note: recapNote, agree: purchaseAgree });
   async function saveRecap(confirmed, correction) {
-    try { const d = await api("PUT", "/recap-confirm", { confirmed, correction }); S.recap = d.recap; } catch (e) { toast(e.message); }
+    try { const d = await api("PUT", "/recap-confirm", { confirmed, correction }); absorb(d, false); return true; } catch (e) { toast(e.message); return false; }
   }
 
   // ----------------------------------------------------------------- invoice & payment section (shared component; quick-pay option)
@@ -362,7 +364,12 @@
     const note = hoursUndo ? `<div class="hours-copied" role="status">Copied to Mon–Fri. <button class="btn-link" type="button" data-undo-weekdays>Undo</button></div>` : "";
     return `<div class="hours" data-field="practice.hours">${hrs}${note}<div class="err" data-err="practice.hours"></div></div>`;
   }
-  const editBanner = () => S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Continuant Healthcare Solutions team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
+  const editBanner = () => {
+    const editing = S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Continuant Healthcare Solutions team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
+    const m = S.milestone || {};
+    const ms = (IM && m.customer_confirmed_at) ? `<div class="callout ok milestone-banner" id="milestone-ok"><b>You're officially onboarded.</b> Finish the rest anytime — your answers save automatically, and you can use <b>Save &amp; finish later</b> whenever you like.</div>` : "";
+    return editing + ms;
+  };
   const views = {
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
@@ -643,15 +650,49 @@
       if (ps.includes("credentialing")) handy.push("lease for each location", "liability insurance certificates", "a bank letter or voided check", "for each provider: license, DEA and state CDS certificates, board certification, malpractice certificate, CV, highest-degree diploma, NPI and CAQH ID");
       if (ps.includes("rcm")) handy.push("your billing contacts", "each provider's NPI and Medicare PTAN", "your clearinghouse name (if you use one)");
       return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Onboarding</p><h1>Welcome${who}!</h1>
-        <p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. We ask for your practice, owner and location details once and use them for every part of your project.</p>
-        <ol class="phase-list"><li><b>Customer identity &amp; locations</b> <span class="muted">(asked once, used everywhere)</span></li>${ps.map((p) => `<li><b>${esc(PHASE_NAME[p])}</b></li>`).join("")}</ol>
-        ${recapPanel()}
+        <p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. First you'll confirm what you purchased, give us a few identity basics, and take care of your first invoice. After that you're officially a customer, and you can finish the rest anytime.</p>
+        <ol class="phase-list">
+          <li><b>Confirm your purchase</b></li>
+          <li><b>Identity basics</b></li>
+          <li><b>First payment</b> <span class="muted">(or skip if you don't want the early-pay discount)</span></li>
+          <li><b>You're officially onboarded</b> <span class="muted">— then the agreement, remaining details, and your products</span></li>
+        </ol>
+        ${purchasePanel()}
         ${clarPanel()}
         <p>Most questions are a simple click. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
         <div class="callout privacy"><b>Have these handy:</b> ${esc(handy.join(", "))}.</div>
         <div class="callout"><b>We never ask for passwords.</b> Not for CAQH, PECOS, payer websites, your EHR, clearinghouse or your bank. When we need access, we'll ask you to grant it to Continuant Healthcare Solutions directly.</div>
         <span class="hipaa">🛡️ SSNs, birth dates, TIN and bank numbers are encrypted · private uploads</span>`;
+    },
+    10() {
+      ensureList("locations", 1, () => ({ street1: "", street2: "", city: "", state: "", zip: "", county: "" }));
+      const ein = get("situation.ein_registered") === "Y";
+      const haveNpi = get("business.npi_status") === "have";
+      return `${editBanner()}${eb(10)}<h1>Identity basics</h1>
+        ${note("Just the basics we need to open your official customer record. You can add owners, additional locations, and documents later.")}
+        ${sec("Who should we contact?")}
+        ${text("contact.name", "Your name", { ac: "name" })}
+        <div class="row-2">${text("contact.email", "Email", { type: "email", ac: "email" })}${text("contact.phone", "Phone", { type: "tel", ac: "tel", ph: "(555) 123-4567" })}</div>
+        ${sec("Your business")}
+        ${note("Payers reject applications when names don't match. Enter the legal name <b>exactly</b> as it appears on your IRS letter (CP575 / 147C).")}
+        ${text("business.legal_name", "Legal business name")}
+        ${chips("business.dba_yn", "Do you operate under a DBA (doing business as) name?", YN, { small: true })}
+        ${get("business.dba_yn") === "Y" ? text("business.dba_name", "DBA name") : ""}
+        ${chips("situation.ein_registered", "Is the business already registered with the IRS (do you have an EIN / TIN)?", YN, { small: true })}
+        ${ein ? secure("business.tin", "TIN / EIN", "business.tin", { inputmode: "numeric", ph: "12-3456789", max: 12 }) : ""}
+        ${chips("business.npi_status", "Does your group already have its own (Type 2) NPI?", [["have", "Yes"], ["need", "No, we need one"]], { small: true })}
+        ${haveNpi ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>
+          <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>` : ""}
+        ${sec("Primary clinic address")}
+        ${addressBlock("locations.0", "Primary practice location")}`;
+    },
+    16() {
+      const pay = (S.milestone && S.milestone.payment) || {};
+      return `${editBanner()}${eb(16)}<h1>First payment</h1>
+        ${note("This invoice is only the setup and initial charges from your signed agreement — not monthly fees or later installments.")}
+        ${paySection()}
+        ${pay.status === "skipped" ? `<div class="callout">You chose to skip payment for now. Your Continuant Healthcare Solutions team will send the invoice later.</div>` : ""}`;
     },
     15() { return baaView(); },
     11() {
@@ -941,7 +982,7 @@
     $("#next").classList.toggle("hidden", step === REVIEW);
     $("#later").classList.toggle("hidden", step >= REVIEW);
     const skip = $("#skip");
-    if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
+    if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === 16 || step === REVIEW || step === DONE);
     const rev = $("#review-jump");
     if (rev) rev.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
     refreshErrors();
@@ -958,7 +999,16 @@
     if (busy) return;
     busy = true;
     try {
+      if (!(opts && opts.skip) && !(opts && opts.review) && rank(to) > 0 && step === 0 && S.recap && !["Y", "N"].includes(S.recap.confirmed || "")) {
+        toast("Please confirm your purchase, or tell us if something looks wrong.");
+        const el = document.getElementById("purchase-agree") || document.getElementById("recap");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
       dirty = true; await saveNow(opts && opts.skip ? { skip: true } : undefined);
+      if (step === 16 && rank(to) > rank(step)) {
+        try { const d = await api("POST", "/milestone/acknowledge"); absorb(d, false); } catch { /* gate is best-effort */ }
+      }
       if (!(opts && opts.skip) && !(opts && opts.review) && rank(to) > rank(step) && inSec(step)) {
         const bad = Object.keys(S.errors || {}).filter((k) => stepOf(k) === step);
         if (bad.length && !shownErr.has(step)) {
@@ -1157,6 +1207,12 @@
     }, 300);
   }
   document.addEventListener("change", async (ev) => {
+    if (ev.target && ev.target.id === "purchase-agree") {
+      purchaseAgree = !!ev.target.checked;
+      const btn = document.getElementById("purchase-confirm");
+      if (btn) btn.disabled = !purchaseAgree;
+      return;
+    }
     const el = ev.target;
     if (el.dataset.baa && el.type === "checkbox") { BAAF[el.dataset.baa] = el.checked; return; }
     if (el.id === "roster") { set("providers.roster", el.checked); dirty = true; await saveNow(); render(true); return; }
@@ -1231,7 +1287,7 @@
     if (t.dataset.location) { await toggleLocation(t.dataset.location); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
     if (t.dataset.pay || t.dataset.payfull || t.dataset.invoice) return startPay(t);
-    if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }
+    if (t.dataset.gopay) { go.anchor = "pay"; return go(IM ? 16 : REVIEW); }
     if (t.dataset.verify) return verifyAddress(t);
     if (t.dataset.useaddr) return useAddress();
     if (t.dataset.npifind) return npiFind(t);
@@ -1258,13 +1314,32 @@
     if (t.id === "baa-open") { step = 15; render(); return; }
     if (t.id === "baa-back") { step = DONE; render(); return; }
     switch (t.id) {
+      case "purchase-confirm": {
+        if (!purchaseAgree) { toast("Please check the box to confirm your purchase."); return; }
+        if (!(await saveRecap("Y", recapNote ?? S.recap?.correction ?? ""))) return;
+        toast("Purchase confirmed."); return go(nextOf(0));
+      }
+      case "purchase-flag": {
+        if (await saveRecap("N", recapNote ?? S.recap?.correction ?? "")) { toast("Thanks — we'll take a look. You can keep going."); render(true); }
+        return;
+      }
+      case "skip-payment": {
+        t.disabled = true;
+        try {
+          const d = await api("POST", "/invoice/skip");
+          absorb(d, false);
+          toast("You skipped payment for now. We'll send the invoice later.");
+          render(true);
+        } catch (e) { toast(e.message); t.disabled = false; }
+        return;
+      }
       case "saveclar": return saveClar(true);
       case "next": return go(nextOf(step));
       case "skip": return go(nextOf(step), { skip: true });
       case "review-jump": return go(REVIEW, { review: true });
 
       case "back": return go(prevOf(step));
-      case "gopay": go.anchor = "pay"; return go(REVIEW);
+      case "gopay": go.anchor = "pay"; return go(IM ? 16 : REVIEW);
       case "addlite": { const rows = get("providers.list") || []; if (rows.length < 10) rows.push({ uid: uid() }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }
       case "addprov": { const rows = get("providers.list") || []; if (rows.length < (L.max_providers || 15)) rows.push({ uid: uid(), licenses: [{}] }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }
       case "copy": try { await navigator.clipboard.writeText(S.resume_link); toast("Link copied"); } catch { toast("Copy the link shown above"); } return;
@@ -1291,7 +1366,7 @@
   });
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) { saveNow(); saveClar(false); return; }
-    if ((step === REVIEW || step === DONE) && S.payments) { try { const d = await api("GET", ""); S.payments = d.payments; if (!dirty) render(true); } catch { /* ignore */ } }
+    if ((step === REVIEW || step === DONE || step === 16) && S.payments) { try { const d = await api("GET", ""); S.payments = d.payments; if (d.milestone) S.milestone = d.milestone; if (!dirty) render(true); } catch { /* ignore */ } }
   });
 
   (async () => {

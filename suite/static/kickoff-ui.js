@@ -74,6 +74,30 @@
     </div>`;
   }
 
+  /* Welcome / purchase confirmation: the signed Qwilr lines, prices, and key terms, with an explicit confirm
+     or "Something looks wrong" (which flags us and does not block). */
+  function purchasePanel(S, o = {}) {
+    const r = S.recap; if (!r) return `<div class="callout">We'll add the details of your signed agreement here as soon as they're on file.</div>`;
+    const items = (r.line_items || []).map((x) => `<tr><td>${esc(x.name)}${x.qty && Number(x.qty) !== 1 ? ` <span class="muted">× ${esc(x.qty)}</span>` : ""}</td><td class="num">${money(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}</td></tr>`).join("");
+    const terms = (r.terms || []).map((g) => `<li>${esc(g)}</li>`).join("");
+    const conf = r.confirmed || "";
+    const ms = S.milestone || {};
+    return `<div class="recap purchase-recap" id="recap"><p class="eyebrow">Your signed agreement</p>
+      <h2>Please confirm what you purchased</h2>
+      ${recapSummaryHtml(r)}
+      ${items ? `<div class="tablewrap"><table class="sold-t"><thead><tr><th>Product / service</th><th class="num">Price</th></tr></thead><tbody>${items}</tbody></table></div>` : ""}
+      ${terms ? `<div class="terms open-terms"><p class="eyebrow">Key terms</p><ul>${terms}</ul></div>` : ""}
+      ${conf === "Y" ? `<div class="callout ok"><b>Confirmed</b> — this matches the agreement you signed${r.confirmed_at ? " on " + esc(String(r.confirmed_at).slice(0, 10)) : ""}.</div>` : ""}
+      ${conf === "N" ? `<div class="callout"><b>Thanks — we'll take a look.</b> You can keep going. Tell us what to correct (it saves automatically).</div>
+        <textarea id="recap-note" data-recapnote="1" maxlength="2000" placeholder="What should we correct?">${esc(o.note ?? r.correction ?? "")}</textarea>` : ""}
+      ${conf !== "Y" ? `<label class="baa-agree purchase-agree"><input type="checkbox" id="purchase-agree" ${o.agree ? "checked" : ""}> <span>I confirm this is what we purchased in our signed agreement.</span></label>
+        <div class="btn-row">
+          <button class="btn btn-primary" type="button" id="purchase-confirm" ${o.agree ? "" : "disabled"}>Confirm purchase</button>
+          <button class="btn btn-ghost" type="button" id="purchase-flag">Something looks wrong</button>
+        </div>` : ""}
+    </div>`;
+  }
+
   /* Invoice & payment: first payment only (setup / initial installment per the signed Qwilr terms).
      Monthly maintenance, RCM minimums and later installments are never shown here. */
   function paySection(S, o = {}) {
@@ -118,7 +142,9 @@
         ${quick}
         ${table}
         ${!(qp && qp.available) ? payBtn : (p.stripe_enabled ? "" : payBtn)}
-        ${p.stripe_enabled ? `<p class="hint">🔒 Pay securely through the Stripe invoice in a new tab. We never see or store your card number.</p>` : ""}`;
+        ${p.stripe_enabled ? `<p class="hint">🔒 Pay securely through the Stripe invoice in a new tab. We never see or store your card number.</p>` : ""}
+        <div class="btn-row"><button class="btn btn-ghost" type="button" id="skip-payment">Skip payment for now</button></div>
+        <p class="hint">Skip if you don't want the early-pay discount. Your Continuant Healthcare Solutions team will send the invoice later.</p>`;
     }
     return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your first invoice</h2>
       ${body}
@@ -241,5 +267,5 @@
     </div>`;
   }
 
-  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
+  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, purchasePanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
 })();

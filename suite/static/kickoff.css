@@ -96,3 +96,10 @@ tr.pay-total td{border-top:2px solid var(--navy);font-size:16px;padding-top:12px
 .terms.open-terms .eyebrow{margin-bottom:6px}
 .terms.open-terms ul{margin:0;padding-left:1.2em}
 .terms.open-terms li{margin:4px 0}
+
+/* t332u early milestone */
+.purchase-recap h2{margin-top:4px}
+.purchase-recap .sold-t{width:100%;margin:12px 0}
+.purchase-recap .btn-row{margin-top:12px;gap:10px;flex-wrap:wrap}
+.milestone-banner{margin:0 0 16px}
+.purchase-agree{margin-top:16px}

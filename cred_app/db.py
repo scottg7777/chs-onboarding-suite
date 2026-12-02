@@ -336,6 +336,8 @@ def init() -> None:
             for col in cols:
                 if col not in have:
                     c.execute(f"ALTER TABLE {t} ADD COLUMN {col} TEXT")
+    from . import milestone as milestone_mod
+    milestone_mod.ensure_schema()
     try:
         os.chmod(SQLITE_PATH, 0o600)
     except OSError:
