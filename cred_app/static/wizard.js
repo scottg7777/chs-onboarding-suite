@@ -603,7 +603,19 @@
       const cards = list.slice(0, n).map((o, i) => { const p = `owners.list.${i}`;
         return `<div class="addr"><h3>Owner ${i + 1}</h3><div class="row-3">${text(p + ".name", "Full legal name")}${text(p + ".title", "Title", { required: false })}${text(p + ".pct", "% owned", { inputmode: "decimal", max: 6 })}</div></div>`; }).join("");
       const signerOpts = list.slice(0, n).map((o, i) => [String(i), o.name || `Owner ${i + 1}`]).concat([["other", "Someone else"]]);
-      const bc = (role, label) => `<div class="addr"><h3>${label}</h3><div class="row-2">${text(`billing_contacts.${role}.first`, "First name")}${text(`billing_contacts.${role}.last`, "Last name")}</div>
+      const sameBtn = (role, label) => {
+        const SAO = window.SameAsOwner;
+        const contact = get("contact") || {};
+        const named = list.slice(0, n).filter((o) => SAO.hasCopyableFields(SAO.ownerBillingFields(o, contact)));
+        const disabled = !named.length;
+        const hint = disabled ? `<p class="hint">Add an owner's name above first.</p>` : "";
+        const picker = !disabled && n > 1
+          ? `<select class="same-owner-src" data-same-owner-src="${role}" aria-label="Owner to copy into ${esc(label)}">${list.slice(0, n).map((o, i) => `<option value="${i}">${esc((o && o.name) || `Owner ${i + 1}`)}</option>`).join("")}</select>`
+          : "";
+        return `<div class="same-owner">${picker}<button class="btn btn-ghost btn-small" type="button" data-same-owner="${role}"${disabled ? " disabled" : ""}>Same as Owner</button>${hint}</div>`;
+      };
+      const bc = (role, label) => `<div class="addr"><div class="prov-head same-owner-head"><h3>${label}</h3>${sameBtn(role, label)}</div>
+        <div class="row-2">${text(`billing_contacts.${role}.first`, "First name")}${text(`billing_contacts.${role}.last`, "Last name")}</div>
         <div class="row-2">${text(`billing_contacts.${role}.email`, "Email", { type: "email" })}${text(`billing_contacts.${role}.phone`, "Phone", { type: "tel", ph: "(555) 123-4567" })}</div></div>`;
       return `${editBanner()}${eb(12)}<h1>Owners & contacts</h1>
         ${note("List every owner with 5% or more. Ownership should total 100%.")}
@@ -1053,6 +1065,17 @@
   });
   document.addEventListener("click", async (ev) => {
     const t = ev.target.closest("button"); if (!t) return;
+    if (t.dataset.sameOwner) {
+      if (t.disabled) return;
+      const role = t.dataset.sameOwner;
+      const sel = document.querySelector(`[data-same-owner-src="${CSS.escape(role)}"]`);
+      const list = (get("owners.list") || []).slice(0, ownN());
+      const owner = list[sel ? +sel.value : 0] || list[0];
+      if (!owner) return;
+      const fields = window.SameAsOwner.ownerBillingFields(owner, get("contact") || {});
+      ["first", "last", "email", "phone"].forEach((k) => { if (fields[k]) set(`billing_contacts.${role}.${k}`, fields[k]); });
+      dirty = true; await saveNow(); render(true); return;
+    }
     if (t.dataset.choice) { set(t.dataset.choice, t.dataset.val); dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.yn) {
       const p = t.dataset.yn, cur = get(p) || "";
