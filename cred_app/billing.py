@@ -157,6 +157,79 @@ def classify_lines(items: list) -> dict:
     return {"setup": setup, "recurring": recurring, "zero": zero, "unknown": unknown, "flags": flags}
 
 
+
+_PAYER_NUM = re.compile(r"(?:up\s+to\s+)?(\d{1,3})\s+payers?\b", re.I)
+_ADDON_PAYER = re.compile(
+    r"\badditional\s+(?:\d{1,3}\s+)?payers?\b|\bextra\s+(?:\d{1,3}\s+)?payers?\b|"
+    r"\badded?\s+(?:\d{1,3}\s+)?payers?\b|\bpayers?\s+add(?:-?on)?s?\b|\badd(?:itional)?[- ]payers?\b",
+    re.I)
+_ADDON_COUNT = re.compile(
+    r"(?P<a>\d{1,3})\s+(?:additional|extra|added?)\s+payers?"
+    r"|(?:additional|extra|added?)\s+(?P<b>\d{1,3})\s+payers?",
+    re.I)
+_ADDON_PROVIDER = re.compile(r"\badditional\s+providers?\b", re.I)
+
+
+def _addon_payer_n(name: str, qty: float, payer_num) -> int | None:
+    m = _ADDON_COUNT.search(name)
+    if m:
+        n = int(m.group("a") or m.group("b"))
+        return n if 0 < n < 500 else None
+    if payer_num:
+        n = int(payer_num.group(1))
+        return n if 0 < n < 500 else None
+    if qty == int(qty) and 0 < qty < 500:
+        return int(qty)
+    return None
+
+
+def purchased_payer_count(items: list) -> dict:
+    """Purchased payer cap from qty>0 Qwilr line names (never guessed).
+
+    Package lines such as "New Practice Contracting up to 15 payers" or "5 payers" set the cap.
+    Additional-payer lines add to it. Additional-provider lines that only repeat the same package
+    size are not added. Conflicting package sizes, or no usable line, leave count unset and set a flag.
+    """
+    packages, addons = [], []
+    for x in items or []:
+        if not isinstance(x, dict):
+            continue
+        try:
+            qty = float(x.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if qty <= 0:
+            continue
+        name = str(x.get("name") or "").strip()
+        if not name:
+            continue
+        m = _PAYER_NUM.search(name)
+        if _ADDON_PAYER.search(name) and not _ADDON_PROVIDER.search(name):
+            n = _addon_payer_n(name, qty, m)
+            if n:
+                addons.append({"name": name, "qty": qty, "payers": n, "role": "addon"})
+            continue
+        if m:
+            n = int(m.group(1))
+            if 0 < n < 500:
+                packages.append({"name": name, "qty": qty, "payers": n, "role": "package"})
+    lines = packages + addons
+    if not lines:
+        return {"count": None, "lines": [], "source": None,
+                "flag": "Purchased payer count could not be determined from the signed Qwilr line items."}
+    sizes = {p["payers"] for p in packages}
+    if len(sizes) > 1:
+        shown = "; ".join(f"{p['name']} ({p['payers']})" for p in packages)
+        return {"count": None, "lines": lines, "source": "qwilr_lines",
+                "flag": f"Conflicting payer counts on Qwilr line items: {shown}. The form header was left unchanged."}
+    base = sizes.pop() if sizes else 0
+    total = base + sum(a["payers"] for a in addons)
+    if total <= 0 or total >= 500:
+        return {"count": None, "lines": lines, "source": "qwilr_lines",
+                "flag": "Purchased payer count could not be determined from the signed Qwilr line items."}
+    return {"count": total, "lines": lines, "source": "qwilr_lines", "flag": None}
+
+
 def setup_totals(recap: dict) -> dict:
     """Setup (one-time project) and recurring cents from qty>0 line items, falling back to stored totals when there are no lines."""
     items = recap.get("line_items") if isinstance(recap.get("line_items"), list) else []

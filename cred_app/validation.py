@@ -235,6 +235,43 @@ def location_n(count: str) -> int:
     return {"1": 1, "2": 2, "3": 3, "4": 4, "5+": 4}.get(count or "", 1)
 
 
+
+def _is_na(v: str) -> bool:
+    return bool(re.match(r"^\s*(n/?a|not applicable|does not apply|none)\s*$", str(v or ""), re.I))
+
+
+def _split_plans(text: str) -> list[str]:
+    return [p.strip() for p in re.split(r"[\n,;]+", str(text or "")) if p.strip() and not _is_na(p)]
+
+
+def enrollment_names_on_file(answers: dict, known: list | None = None) -> list[str]:
+    """Plan names already on file from payer in-network flags, provider answers (incl. Jotform), RCM text, or Stedi/provider-status."""
+    seen, names = set(), []
+
+    def add(n):
+        t = str(n or "").strip()
+        k = t.lower()
+        if t and not _is_na(t) and k not in seen:
+            seen.add(k)
+            names.append(t)
+
+    sel = ((answers or {}).get("payers") or {}).get("selected") or {}
+    if isinstance(sel, dict):
+        for p in sel.values():
+            if isinstance(p, dict) and p.get("in_network") == "yes":
+                add(p.get("name"))
+    for pr in ((answers or {}).get("providers") or {}).get("list") or []:
+        if isinstance(pr, dict):
+            for n in _split_plans(pr.get("existing_enrollments")):
+                add(n)
+    rcm = (((answers or {}).get("rcm") or {}).get("payers") or {}).get("in_network_text")
+    for n in _split_plans(rcm):
+        add(n)
+    for x in known or []:
+        add(x if isinstance(x, str) else (x or {}).get("name") if isinstance(x, dict) else None)
+    return names
+
+
 def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date) -> dict[str, str]:
     """Returns {path: message} for every missing or malformed answer. Empty dict = ready to submit."""
     e: dict[str, str] = {}

@@ -21,12 +21,13 @@
       <span class="spacer"></span>${r.published ? '<button class="btn btn-ghost btn-small" data-kact="unpublish" type="button">Hide from customer</button>' : '<button class="btn btn-teal btn-small" data-kact="publish" type="button">Publish to customer</button>'}</div>
       <p>${stripe} ${r.accepted ? `<span class="pill ok">Qwilr accepted ${md(r.accepted_at)}</span>` : '<span class="pill warn">Qwilr page not marked accepted</span>'}</p>
       ${kv([["Proposal", r.proposal_name], ["Deal", `${r.deal_id || "—"}${r.hubspot_deal_id ? " · HubSpot " + r.hubspot_deal_id : ""}`], ["Executive summary", ((r.summary_bullets || []).filter(Boolean).join("\n") || r.summary)], ["Goals", (r.goals || []).join("\n")],
-        ["Special notes", (r.special_notes || []).join("\n")], ["Start date", md(r.start_date)], ["Providers", r.provider_count ? r.provider_count + (r.provider_count_source === "hubspot" ? " (from HubSpot)" : "") : ""], ["Payers / provider", r.payer_count], ["Location", r.location],
+        ["Special notes", (r.special_notes || []).join("\n")], ["Start date", md(r.start_date)], ["Providers", r.provider_count ? r.provider_count + (r.provider_count_source === "hubspot" ? " (from HubSpot)" : "") : ""], ["Purchased payers", r.payer_count != null ? r.payer_count + (r.payer_count_source === "qwilr_lines" ? " (from Qwilr line items)" : "") : ""], ["Payer count source lines", (r.payer_count_lines || []).map((x) => `${x.name} → ${x.payers} (${x.role})`).join("\n")], ["Location", r.location],
         ["Sold (qty > 0)", (r.line_items || []).map((x) => `${x.name} × ${x.qty}: ${usd(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}`).join("\n")],
         ["One-time / monthly", `${usd(r.one_time_total)} one-time · ${usd(r.recurring_monthly)}/month`], ["Payment terms", (r.terms || []).join(" · ")],
         ["Billed in", APPN[r.billing_home] || r.billing_home],
         ["Customer: did we get this right?", r.customer_confirmed ? (r.customer_confirmed === "Y" ? "Yes" : "Not quite: " + (r.customer_correction || "")) + ` (${local(r.confirmed_at)})` : "Not answered yet"],
         ["Pushed", `${local(r.pushed_at)} · ${r.source || ""}`]])}</div>`;
+    if (r.payer_count_flag) h += `<div class="callout">${r.payer_count != null ? "" : '<span class="pill warn">Payer count not determined</span> '}${esc(r.payer_count_flag)}</div>`;
     if (elsewhere) return h + `<div class="callout">This deal is billed in the <b>${esc(APPN[r.billing_home] || r.billing_home)}</b> form (one agreement, one invoice). The customer's form here shows the recap and points them there to pay.</div>`;
     h += `<div class="toolbar mt"><h3 class="grow">Payment option chosen: <span class="pill ${bill.payment_option ? "ok" : ""}">${esc(bill.payment_option_label || "Not chosen yet")}</span></h3></div>`;
     const fp = b.first_payment;

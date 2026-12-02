@@ -102,14 +102,31 @@
   const errOf = (p) => (S.errors || {})[p];
   const R = '<span class="req">*</span>';
   const fid = (p) => "f-" + p.replace(/[^a-z0-9]/gi, "-");
-  function wrap(path, label, inner, hint, required = true) {
-    return `<div class="field" data-field="${esc(path)}"><label for="${fid(path)}">${label}${required ? R : ""}</label>${inner}${hint ? `<div class="hint">${hint}</div>` : ""}<div class="err" data-err="${esc(path)}"></div></div>`;
+  function wrap(path, label, inner, hint, required = true, cls = "") {
+    return `<div class="field${cls ? " " + cls : ""}" data-field="${esc(path)}"><label for="${fid(path)}">${label}${required ? R : ""}</label>${inner}${hint ? `<div class="hint">${hint}</div>` : ""}<div class="err" data-err="${esc(path)}"></div></div>`;
+  }
+  const MUST_MATCH_FIELDS = [
+    { path: "banking.account_name", from: "business.legal_name" },
+  ];
+  let mustMatchPendingSave = false;
+  function applyMustMatchPrefill() {
+    if (!editable()) return;
+    MUST_MATCH_FIELDS.forEach((r) => {
+      const src = String(get(r.from) || "").trim();
+      const cur = get(r.path);
+      if (src && !String(cur || "").trim()) { set(r.path, src); dirty = true; mustMatchPendingSave = true; }
+    });
   }
   function text(path, label, o = {}) {
-    const v = get(path) ?? "";
+    let v = get(path) ?? "";
+    let hint = o.hint;
+    if (o.mustMatch) {
+      const src = String(get(o.mustMatch) || "").trim();
+      hint = hint || `Must match: <b>${esc(src || "your legal business name")}</b>`;
+    }
     const attrs = `id="${fid(path)}" data-path="${esc(path)}" type="${o.type || "text"}" ${o.list ? `list="${o.list}"` : ""} ${o.ph ? `placeholder="${esc(o.ph)}"` : ""} ${o.ac ? `autocomplete="${o.ac}"` : 'autocomplete="off"'} ${o.inputmode ? `inputmode="${o.inputmode}"` : ""} maxlength="${o.max || 200}"`;
     const inner = o.area ? `<textarea ${attrs}>${esc(v)}</textarea>` : `<input ${attrs} value="${esc(v)}">`;
-    return wrap(o.errPath || path, label, inner, o.hint, o.required !== false);
+    return wrap(o.errPath || path, label, inner, hint, o.required !== false, o.cls || "");
   }
   const date = (path, label, o = {}) => text(path, label, { ...o, type: "date", max: 10 });
   function chips(path, label, opts, o = {}) {
@@ -121,6 +138,42 @@
   const opt = (key) => (L.choices[key] || []).map((v) => [v, L.labels[v] || v]);
   const YN = [["Y", "Yes"], ["N", "No"]];
   const isNA = (v) => /^\s*(n\/?a|not applicable|does not apply|none)\s*$/i.test(v || "");
+  const splitPlans = (text) => String(text || "").split(/[\n,;]+/).map((s) => s.trim()).filter((s) => s && !isNA(s));
+  function enrollmentNamesOnFile(providerRow) {
+    const seen = new Set(), names = [];
+    const add = (n) => { const t = String(n || "").trim(); const k = t.toLowerCase(); if (t && !isNA(t) && !seen.has(k)) { seen.add(k); names.push(t); } };
+    const sel = get("payers.selected") || {};
+    Object.values(sel).forEach((p) => { if (p && p.in_network === "yes") add(p.name); });
+    if (providerRow) splitPlans(providerRow.existing_enrollments).forEach(add);
+    (get("providers.list") || []).forEach((pr) => { if (!providerRow) splitPlans(pr && pr.existing_enrollments).forEach(add); });
+    splitPlans(get("rcm.payers.in_network_text")).forEach(add);
+    (S.known_enrollments || []).forEach((x) => add(typeof x === "string" ? x : (x && x.name)));
+    const uid = providerRow && providerRow.uid;
+    ((uid && S.provider_enrollments && S.provider_enrollments[uid]) || []).forEach((x) => add(typeof x === "string" ? x : (x && x.name)));
+    return names;
+  }
+  let enrollEdit = {};
+  function enrollmentOnFileBlock(path, row, kind) {
+    const names = enrollmentNamesOnFile(kind === "provider" ? row : null);
+    const raw = kind === "provider" ? (row && row.existing_enrollments) : get("rcm.payers.in_network_text");
+    const answered = !!String(raw || "").trim();
+    const answeredNo = isNA(raw);
+    if (enrollEdit[path] || (!answered && !names.length)) {
+      return kind === "provider"
+        ? yn(path + ".existing_enrollments", "Is this provider already enrolled with any insurance plans?", "Which plans?", { area: true, required: false, max: 2000 })
+        : text("rcm.payers.in_network_text", "Which insurance plans are you in network with today?", { area: true, max: 3000, hint: credSold() ? "Include plans you're already contracted with; the plans to enroll with are in the Credentialing section." : "One per line." });
+    }
+    const summary = names.length ? `On file: enrolled with ${names.join(", ")}`
+      : (answeredNo ? "On file: not enrolled with any insurance plans" : "");
+    if (!summary) {
+      return kind === "provider"
+        ? yn(path + ".existing_enrollments", "Is this provider already enrolled with any insurance plans?", "Which plans?", { area: true, required: false, max: 2000 })
+        : text("rcm.payers.in_network_text", "Which insurance plans are you in network with today?", { area: true, max: 3000, hint: credSold() ? "Include plans you're already contracted with; the plans to enroll with are in the Credentialing section." : "One per line." });
+    }
+    const field = kind === "provider" ? path + ".existing_enrollments" : "rcm.payers.in_network_text";
+    return `<div class="field on-file-enroll" data-field="${esc(field)}"><label>${kind === "provider" ? "Insurance enrollments" : "Plans in network today"}</label><p class="on-file-summary">${esc(summary)}</p><button class="btn-link" type="button" data-edit-enroll="${esc(path || "rcm.payers")}">Edit</button></div>`;
+  }
+
   /* Yes/No click box in front of a details field. "No" stores N/A (what the form always accepted for "none");
      "Yes" reveals the details input. Existing typed answers show as "Yes" with the text kept. */
   function yn(path, question, detailLabel, o = {}) {
@@ -140,17 +193,22 @@
   }
   const stateSel = (path, label = "State", o = {}) => select(path, label, L.states || [], o);
   /* Sensitive field: never prefilled. Shows the mask when a value is on file; typing replaces it. */
+  const STORED_ENC_MSG = "Encrypted data is already stored and is not displayed. Only edit this field if you need to change it.";
   function secure(spath, label, errPath, o = {}) {
     const m = (S.masks || {})[spath];
-    const inner = `<input id="${fid(spath)}" data-sens="${esc(spath)}" type="${o.type || "text"}" autocomplete="off" spellcheck="false" ${o.inputmode ? `inputmode="${o.inputmode}"` : ""} maxlength="${o.max || 20}" placeholder="${esc(m ? "On file: " + m + " (type to replace)" : (o.ph || ""))}">
-      <div class="mask-line" data-mask="${esc(spath)}">${m ? `🔒 On file: <b>${esc(m)}</b>` : ""}</div>`;
-    return wrap(errPath, label + ' <span class="lock" title="Encrypted">🔒</span>', inner, o.hint || "Stored encrypted. Only the last 4 are ever shown.", o.required !== false);
+    const inner = `<input id="${fid(spath)}" data-sens="${esc(spath)}" type="${o.type || "text"}" autocomplete="off" spellcheck="false" ${o.inputmode ? `inputmode="${o.inputmode}"` : ""} maxlength="${o.max || 20}" value="" placeholder="${esc(m || o.ph || "")}">
+      <div class="mask-line" data-mask="${esc(spath)}">${m ? `🔒 <b>${esc(m)}</b>` : ""}</div>`;
+    return wrap(errPath, label + ' <span class="lock" title="Encrypted">🔒</span>', inner, m ? STORED_ENC_MSG : (o.hint || "Stored encrypted. Only the last 4 are ever shown."), o.required !== false);
   }
   function updateMask(spath) {
     const m = (S.masks || {})[spath], el = document.querySelector(`[data-mask="${CSS.escape(spath)}"]`);
-    if (el) el.innerHTML = m ? `🔒 On file: <b>${esc(m)}</b>` : "";
+    if (el) el.innerHTML = m ? `🔒 <b>${esc(m)}</b>` : "";
     const inp = document.querySelector(`[data-sens="${CSS.escape(spath)}"]`);
-    if (inp && m) inp.placeholder = `On file: ${m} (type to replace)`;
+    if (inp) {
+      if (!inp.value) inp.placeholder = m || inp.getAttribute("placeholder") || "";
+      const hint = inp.closest(".field")?.querySelector(".hint");
+      if (hint && m) hint.textContent = STORED_ENC_MSG;
+    }
   }
   function uploadBox(kind, label, hint, ref = "", required = true) {
     const u = (S.uploads || []).find((x) => x.kind === kind && (x.ref || "") === ref);
@@ -348,7 +406,7 @@
           : note(`No EIN yet? We'll add a task for you to <a href="${esc(L.irs.ein_apply)}" target="_blank" rel="noopener">apply online at irs.gov</a> and upload the CP575 letter when it arrives.`)}
         ${get("business.dba_yn") === "Y" ? text("business.dba_name", "DBA name") + uploadBox("dba_proof", "Proof of DBA", "Assumed-name certificate or state filing.") : ""}
         ${get("business.license") === "Y" ? `<div class="row-3">${text("business.license_number", "License number")}${stateSel("business.license_state", "State", { required: false })}${date("business.license_exp", "Expires", { required: false })}</div>${uploadBox("business_license", "Business license copy")}` : ""}
-        <div class="row-2">${text("business.specialty", "Practice specialty", { list: "dl-spec" })}${date("business.opening_date", "Practice opening date", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days." })}</div>
+        ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days.", cls: "target-start" })}
         ${yn("business.ehr", "Do you use an EHR / practice management system yet?", "Which EHR / practice management system?", { list: "dl-ehr" })}
         ${yn("business.billing_agency", "Does someone already do your billing (in-house or a billing company)?", "Who does your billing?")}
         ${uploadBox("w9", "Signed and dated W-9", `Use the current IRS form (<a href="${esc(L.irs.w9)}" target="_blank" rel="noopener">download the W-9 from irs.gov</a>). The name and TIN must match your IRS letter, and the address should be your remittance address.`)}
@@ -432,7 +490,7 @@
         ${chips("banking.doc_type", "Which document will you upload?", opt("banking.doc_type"), { small: true })}
         ${uploadBox("eft_doc", "Bank letter or voided check", "Must show the bank name, the account holder name, and the routing and account numbers.")}
         <div class="row-2">${text("banking.bank_name", "Bank name")}${chips("banking.account_type", "Account type", opt("banking.account_type"), { small: true })}</div>
-        ${text("banking.account_name", "Name on the account", { hint: `Must match: <b>${esc(get("business.legal_name") || "your legal business name")}</b>` })}
+        ${text("banking.account_name", "Name on the account", { mustMatch: "business.legal_name" })}
         <div class="row-2">${secure("banking.routing", "Routing (ABA) number", "banking.routing", { inputmode: "numeric", max: 9, ph: "9 digits" })}${secure("banking.account", "Account number", "banking.account", { inputmode: "numeric", max: 17 })}</div>`;
     },
     6() {
@@ -493,7 +551,7 @@
           ${yn(p + ".training", "Did this provider complete a residency, fellowship or supervised training?", "Residency / fellowship / supervised training", { area: true, required: false, max: 2000 })}
           ${yn(p + ".hospitals", "Does this provider have hospital privileges?", "Hospital privileges", { area: true, required: false, max: 2000 })}
           ${yn(p + ".gaps", "Any gap over 6 months in work history in the last 5 years?", "Please explain the gap(s)", { area: true, max: 2000 })}
-          ${yn(p + ".existing_enrollments", "Is this provider already enrolled with any insurance plans?", "Which plans?", { area: true, required: false, max: 2000 })}
+          ${enrollmentOnFileBlock(p, r, "provider")}
           ${disclosureBlock(r, p, i)}</div>`;
       }).join("");
       return `${editBanner()}${eb(6)}<h1>Providers</h1>
@@ -509,15 +567,19 @@
       const states = [...new Set((get("locations") || []).map((l) => l.state).filter(Boolean))];
       const cat = payerCatalog && payerStates === states.join(",") ? payerCatalog : null;
       if (!cat && states.length) loadPayers(states);
-      const groups = cat ? cat.states.map((st) => `<div class="pstate"><h3>${esc(st.name)}</h3>${st.groups.map((g) => `<details ${g.group === "Government" ? "open" : ""}><summary>${esc(g.group)} <span class="muted">(${g.payers.length})</span></summary><div class="plist">
-          ${g.payers.map((p) => `<label class="pitem"><input type="checkbox" data-payer="${esc(p.key)}" data-pname="${esc(p.name)}" data-pgroup="${esc(g.group)}" data-pstate="${esc(st.state)}" data-pid="${esc(p.stedi_payer_id || "")}" ${sel[p.key] ? "checked" : ""}> ${esc(p.name)}${p.note ? `<span class="hint">${esc(p.note)}</span>` : ""}</label>`).join("")}</div></details>`).join("")}</div>`).join("")
+      const groups = cat ? cat.states.map((st) => `<div class="pstate"><h3>${esc(st.name)}</h3>${st.groups.map((g) => `<section class="pgroup"><h4>${esc(g.group)} <span class="muted">(${g.payers.length})</span></h4><div class="plist">
+          ${g.payers.map((p) => `<label class="pitem"><input type="checkbox" data-payer="${esc(p.key)}" data-pname="${esc(p.name)}" data-pgroup="${esc(g.group)}" data-pstate="${esc(st.state)}" data-pid="${esc(p.stedi_payer_id || "")}" ${sel[p.key] ? "checked" : ""}> ${esc(p.name)}${p.note ? `<span class="hint">${esc(p.note)}</span>` : ""}</label>`).join("")}</div></section>`).join("")}</div>`).join("")
         : `<p class="muted">${states.length ? "Loading insurance plans for " + esc(states.join(", ")) + "…" : "Add your practice location (the ZIP is enough) in Practice &amp; locations to see plans."}</p>`;
       const chosen = Object.entries(sel).map(([k, p]) => `<div class="pchosen" data-field="payers.in_network.${esc(k)}"><div><b>${esc(p.name)}</b> <span class="muted">${esc(p.group || "")}</span></div>
           <div class="chips small">${[["yes", "Already in network"], ["no", "Not yet"], ["unsure", "Not sure"]].map(([v, lab]) => `<button type="button" class="chip" data-innet="${esc(k)}" data-val="${v}" aria-pressed="${p.in_network === v}">${lab}</button>`).join("")}
           <button class="btn-link" type="button" data-unpayer="${esc(k)}">Remove</button></div><div class="err" data-err="payers.in_network.${esc(k)}"></div></div>`).join("");
-      return `${editBanner()}${eb(7)}<h1>Insurance plans (payers)</h1>
+      const cap = (S.recap && S.recap.payer_count) ? +S.recap.payer_count : 0;
+      const nSel = Object.keys(sel).length;
+      const title = cap ? `Select ${cap} Payers` : "Insurance plans (payers)";
+      const over = (cap && nSel > cap) ? `<div class="callout payer-over" role="status">You've selected ${nSel} plans, more than the ${cap} payers in your proposal. You can keep these; we'll follow up about the difference.</div>` : "";
+      return `${editBanner()}${eb(7)}<h1>${title}</h1>
         ${note(`Pick every plan you want your group and providers enrolled with. ${get("situation.medicare") === "Y" ? "Medicare is enrolled through PECOS; your Medicare contractor is listed under Government. " : ""}${get("situation.medicaid") === "Y" ? "Medicaid managed-care plans need your Medicaid ID first; we'll sequence that for you." : ""}`)}
-        <div class="field" data-field="payers.selected"><label>Selected plans (${Object.keys(sel).length})</label>${chosen || '<p class="muted">None yet.</p>'}<div class="err" data-err="payers.selected"></div></div>
+        <div class="field" data-field="payers.selected"><label>Selected plans (${nSel})${cap ? ` <span class="muted payer-progress">Selected ${nSel} of ${cap}</span>` : ""}</label>${chosen || '<p class="muted">None yet.</p>'}${over}<div class="err" data-err="payers.selected"></div></div>
         <div class="field"><label for="psearch">Search for another plan</label><input id="psearch" type="search" autocomplete="off" placeholder="Type a plan name, e.g. Aetna"><div id="presults" class="plist"></div></div>
         ${groups}
         ${yn("payers.other", "Any other plans that aren't listed?", "Other plans (one per line)", { area: true, required: false, max: 3000 })}
@@ -534,11 +596,11 @@
       const lab = (v) => (L.labels || {})[v] || v || "—";
       const rows = {
         1: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""} · ${A.contact?.phone || ""}`], ["Situation", lab(si.kind)], ["Medicare / Medicaid", `${lab(si.medicare)} / ${lab(si.medicaid)}`], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)]],
-        2: [["Legal name", b.legal_name], ["TIN / EIN", m["business.tin"] || (si.ein_registered === "N" ? "Not yet registered" : "—")], ["Entity", lab(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : lab(b.dba_yn)], ["Opening date", fmtDate(b.opening_date)]],
-        3: own.map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}% · SSN ${m[`owners.${o.uid}.ssn`] || "—"}`]),
+        2: [["Legal name", b.legal_name], ["TIN / EIN", m["business.tin"] || (si.ein_registered === "N" ? "Not yet registered" : "—")], ["Entity", lab(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : lab(b.dba_yn)], ["Target Date for Practice to Start", fmtDate(b.opening_date)]],
+        3: own.map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}% · SSN ${m[`owners.${o.uid}.ssn`] || "—"} · DOB ${m[`owners.${o.uid}.dob`] || "—"}`]),
         4: [["Locations", pr.location_count], ...(A.locations || []).slice(0, { "1": 1, "2": 2, "3": 3, "4": 4, "5+": 4 }[pr.location_count] || 0).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
         5: [["Bank", `${bk.bank_name || ""} · ${bk.account_name || ""}`], ["Routing / account", `${m["banking.routing"] || "—"} / ${m["banking.account"] || "—"}`]],
-        6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""}, ${p.credentials || ""} · NPI ${p.npi || ""}`]),
+        6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""}, ${p.credentials || ""} · NPI ${p.npi || ""} · SSN ${m[`providers.${p.uid}.ssn`] || "—"} · DOB ${m[`providers.${p.uid}.dob`] || "—"}`]),
         7: Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)]),
       };
       const block = (s) => `<div class="review-sec"><div class="review-head"><h3>${rank(s)}. ${STEPS[s]}</h3>${byStep[s] ? `<span class="pill bad">${byStep[s].length} to fix</span>` : '<span class="pill ok">Complete</span>'}<button class="btn-link" type="button" data-goto="${s}">Edit</button></div>
@@ -697,7 +759,7 @@
       return `${editBanner()}${eb(2)}<h1>Credentialing details</h1>
         ${chips("business.license", "Does your city/county/state require a business license?", opt("business.license"), { small: true })}
         ${get("business.license") === "Y" ? `<div class="row-3">${text("business.license_number", "License number")}${stateSel("business.license_state", "State", { required: false })}${date("business.license_exp", "Expires", { required: false })}</div>${uploadBox("business_license", "Business license copy")}` : ""}
-        ${date("business.opening_date", "Practice opening date", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days." })}
+        ${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days.", cls: "target-start" })}
         ${yn("business.ehr", "Do you use an EHR / practice management system yet?", "Which EHR / practice management system?", { list: "dl-ehr" })}
         ${yn("business.billing_agency", "Does someone already do your billing (in-house or a billing company)?", "Who does your billing?")}
         <datalist id="dl-ehr">${(L.ehrs || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
@@ -778,7 +840,7 @@
     },
     34() {
       return `${editBanner()}${eb(34)}<h1>Payers for billing</h1>
-        ${text("rcm.payers.in_network_text", "Which insurance plans are you in network with today?", { area: true, max: 3000, hint: credSold() ? "Include plans you're already contracted with; the plans to enroll with are in the Credentialing section." : "One per line." })}
+        ${enrollmentOnFileBlock("rcm.payers", A.rcm && A.rcm.payers, "rcm")}
         ${chips("rcm.payers.fee_schedules", "Do you have your payer fee schedules?", RCMO.YNU, { small: true })}`;
     },
     8() {
@@ -786,13 +848,16 @@
       Object.keys(errs).forEach((k) => { const s = stepOf(k); (byStep[s] = byStep[s] || []).push(errs[k]); });
       const m = S.masks || {}, b = A.business || {}, pr = A.practice || {}, lab = (v) => (L.labels || {})[v] || v || "—";
       const rows = {
+        2: [["Target Date for Practice to Start", fmtDate(b.opening_date)]],
         11: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""}`], ["Legal name", b.legal_name], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)]],
-        12: (A.owners?.list || []).slice(0, ownN()).map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}%`]),
+        5: [["Bank", `${(A.banking || {}).bank_name || ""} · ${(A.banking || {}).account_name || ""}`], ["Routing / account", `${m["banking.routing"] || "—"} / ${m["banking.account"] || "—"}`]],
+        12: (A.owners?.list || []).slice(0, ownN()).map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}% · SSN ${m[`owners.${o.uid}.ssn`] || "—"} · DOB ${m[`owners.${o.uid}.dob`] || "—"}`]),
+
         13: [["Locations", pr.location_count], ...(A.locations || []).slice(0, locN()).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
         14: [["TIN / EIN", m["business.tin"] || "—"]],
         15: [["Status", baaStatusText()]],
         21: [["Focus", (RCMO.focus.find(([v]) => v === A.consulting?.focus) || [0, "—"])[1]]],
-        6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""} · NPI ${p.npi || ""}`]),
+        6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""} · NPI ${p.npi || ""} · SSN ${m[`providers.${p.uid}.ssn`] || "—"} · DOB ${m[`providers.${p.uid}.dob`] || "—"}`]),
         7: Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)]),
         31: [["Go-live", fmtDate(A.rcm?.group?.go_live_date)]],
       };
@@ -847,7 +912,7 @@
     });
     const list = Object.keys(by).sort((a, b) => a - b).map((s) => {
       const g = by[s];
-      return `<li class="step-label">${esc(`${rank(+s)}. ${g.title}`)}</li>` + g.items.map((i) => `<li>${esc(i.message)}</li>`).join("");
+      return `<li class="step-label">${esc(`${rank(+s)}. ${g.title}`)}</li>` + g.items.map((i) => `<li><button class="btn-link still-jump" type="button" data-goto="${i.step}" data-focus="${esc(i.path)}">${esc(i.message)}</button></li>`).join("");
     }).join("");
     const note = baaBlock
       ? `<p>Please review and sign the Business Associate Agreement before you submit.</p>`
@@ -863,7 +928,9 @@
   // ----------------------------------------------------------------- render / errors / navigation
   function render(keepScroll) {
     const y = window.scrollY;
+    applyMustMatchPrefill();
     $("#card").innerHTML = ((IM && IV[step]) || views[step])();
+    if (mustMatchPendingSave) { mustMatchPendingSave = false; saveNow(); }
     if (IM && step === 15) baaAfterRender();
     $("#step-name").textContent = STEPS[step];
     $("#step-count").textContent = inSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
@@ -875,6 +942,8 @@
     $("#later").classList.toggle("hidden", step >= REVIEW);
     const skip = $("#skip");
     if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
+    const rev = $("#review-jump");
+    if (rev) rev.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
     refreshErrors();
     window.scrollTo(0, keepScroll ? y : 0);
   }
@@ -890,7 +959,7 @@
     busy = true;
     try {
       dirty = true; await saveNow(opts && opts.skip ? { skip: true } : undefined);
-      if (!(opts && opts.skip) && rank(to) > rank(step) && inSec(step)) {
+      if (!(opts && opts.skip) && !(opts && opts.review) && rank(to) > rank(step) && inSec(step)) {
         const bad = Object.keys(S.errors || {}).filter((k) => stepOf(k) === step);
         if (bad.length && !shownErr.has(step)) {
           shownErr.add(step); refreshErrors();
@@ -906,6 +975,16 @@
       if (step === REVIEW) ORDER.forEach((s) => shownErr.add(s));
       render();
       if (go.anchor) { const el = document.getElementById(go.anchor); go.anchor = null; if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+      if (go.focusPath) {
+        const p = go.focusPath; go.focusPath = null;
+        const el = document.querySelector(`[data-field="${CSS.escape(p)}"], [data-err="${CSS.escape(p)}"], [data-path="${CSS.escape(p)}"], [data-sens="${CSS.escape(p)}"], #${CSS.escape(fid(p))}`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          const inp = el.matches("input,textarea,select,button") ? el : el.querySelector("input,textarea,select,button");
+          if (inp && inp.focus) inp.focus();
+        }
+        shownErr.add(stepOf(p)); refreshErrors();
+      }
     } catch (e) { toast(e.message); } finally { busy = false; }
   }
   function toast(msg) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 3600); }
@@ -1160,7 +1239,9 @@
     if (t.dataset.npipick) return npiPick(t);
     if (t.dataset.innet) { const sel = get("payers.selected") || {}; if (sel[t.dataset.innet]) sel[t.dataset.innet].in_network = t.dataset.val; dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.unpayer) { const sel = get("payers.selected") || {}; delete sel[t.dataset.unpayer]; dirty = true; await saveNow(); render(true); return; }
-    if (t.dataset.goto) return go(+t.dataset.goto);
+    if (t.dataset.editEnroll) { enrollEdit[t.dataset.editEnroll] = true; render(true); return; }
+    if (t.dataset.goto) { if (t.dataset.focus) go.focusPath = t.dataset.focus; return go(+t.dataset.goto); }
+
     if (t.dataset.npi) return npiLookup(t);
     if (t.dataset.delprov) {
       if (!confirm("Remove this provider and anything entered for them?")) return;
@@ -1180,6 +1261,8 @@
       case "saveclar": return saveClar(true);
       case "next": return go(nextOf(step));
       case "skip": return go(nextOf(step), { skip: true });
+      case "review-jump": return go(REVIEW, { review: true });
+
       case "back": return go(prevOf(step));
       case "gopay": go.anchor = "pay"; return go(REVIEW);
       case "addlite": { const rows = get("providers.list") || []; if (rows.length < 10) rows.push({ uid: uid() }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }

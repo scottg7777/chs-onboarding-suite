@@ -498,6 +498,10 @@ def unified_errors(it: dict, a: dict, cred_errs: dict, cred_uploads: dict, tin_o
             u = _map_rcm_error(k)
             if u == "business.ehr" and it.get("sold_credentialing"):
                 continue                                   # Credentialing asks the same question
+            if u == "rcm.payers.in_network_text":
+                from cred_app.validation import enrollment_names_on_file
+                if enrollment_names_on_file(a):
+                    continue                               # already collected on the payer page / provider enrollments
             if u == "business.type2_npi" and not bu.get("npi_status"):
                 continue                                   # "Do you have a group NPI?" is asked first
             if u == "uploads.address_file" and pr.get("location_count") != "5+":

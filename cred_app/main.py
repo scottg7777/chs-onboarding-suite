@@ -232,14 +232,29 @@ def uid_ok(v: Any) -> str:
 
 # --------------------------------------------------------------------------- sensitive values (cred_secure)
 def _mask(kind: str, v: str) -> str:
-    if kind == "tin":
-        return f"••-•••{v[-4:]}"
-    if kind == "ssn":
-        return f"•••-••-{v[-4:]}"
+    """Display-only mask. Last 4 in the clear; never the full value. DOB is year-only (see below)."""
+    v = (v or "").strip()
+    if kind in ("tin", "ssn", "routing", "account"):
+        digits = re.sub(r"[\s-]", "", v)
+        if len(digits) < 4:
+            return "On file (encrypted)"
+        last = digits[-4:]
+        if kind == "tin":
+            return f"XX-XXX{last}"
+        if kind == "ssn":
+            return f"XXX-XX-{last}"
+        if kind == "routing":
+            return f"XXXXX{last}"
+        return f"XXXXXXXX{last}"
     if kind == "dob":
-        return f"••/••/{v[:4]}"
-    if kind in ("routing", "account"):
-        return "•" * 5 + v[-4:]
+        # Birth year only. Last-4 of a YYYY-MM-DD value would be the month and day, which is more
+        # sensitive than the year the form already disclosed, so last-4 is not used for DOB.
+        m = re.match(r"(\d{4})", v)
+        return f"XX/XX/{m.group(1)}" if m else "On file (encrypted)"
+    if kind == "home_street":
+        if len(v) > 4:
+            return ("X" * 8) + v[-4:]
+        return "On file (encrypted)"
     return "On file (encrypted)"
 
 
@@ -255,7 +270,17 @@ def secure_kind(path: str) -> str | None:
 
 
 def secure_map(sub_id: int) -> dict[str, str]:
-    return {r["path"]: r["masked"] for r in db.all("SELECT path, masked FROM cred_secure WHERE submission_id = ?", (sub_id,))}
+    """Masks only (never plaintext). Recomputes from ciphertext so older rows use the current format."""
+    out = {}
+    for r in db.all("SELECT path, kind, value_enc, masked FROM cred_secure WHERE submission_id = ?", (sub_id,)):
+        shown = r["masked"] or "On file (encrypted)"
+        kind = r["kind"] or secure_kind(r["path"] or "")
+        if kind:
+            plain = dec(r["value_enc"])
+            if plain:
+                shown = _mask(kind, plain)
+        out[r["path"]] = shown
+    return out
 
 
 def save_secure(row: dict, sens: dict, today: dt.date) -> list[str]:

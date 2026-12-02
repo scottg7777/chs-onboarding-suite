@@ -115,7 +115,7 @@ def test_new_provider_fields_validate_store_and_export(form):
         assert r.status_code == 200, kind
     d = c.get(f"/api/f/{tok}").json()
     assert not _perrs(d["errors"])
-    assert d["masks"][f"providers.{UID}.home_street"] == "On file (encrypted)"
+    assert d["masks"][f"providers.{UID}.home_street"].endswith("EST)") and d["masks"][f"providers.{UID}.home_street"].startswith("X")
     assert "150 Fake" not in str(d)                                          # never echoed back
     # admin view: answers round-trip, home street only as a mask
     b = a.get(f"/cred/api/admin/submissions/{sid}").json()
@@ -131,6 +131,6 @@ def test_new_provider_fields_validate_store_and_export(form):
     for col in ("Gender", "Birth place", "Home street", "State CDS", "Covering physician", "Midlevel", "Attestation"):
         assert col in head, col
     row = [c.value for c in ws[5]]
-    assert row[head.index("Home street")] == "On file (encrypted)"
+    assert str(row[head.index("Home street")]).endswith("EST)") and str(row[head.index("Home street")]).startswith("X")
     assert row[head.index("Attestation")] == "Yes: liability actions"
     assert "150 Fake" not in str([[c.value for c in r] for r in ws.iter_rows()])

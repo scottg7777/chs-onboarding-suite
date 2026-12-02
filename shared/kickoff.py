@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS ix_{P}pay_sub ON {P}_payments(submission_id)
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT", "payment_terms_raw": "TEXT"},
+    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT", "payment_terms_raw": "TEXT", "payer_count_source": "TEXT", "payer_count_lines_json": "TEXT", "payer_count_flag": "TEXT"},
     "payments": {"paid_cents": "INTEGER", "paid_option": "TEXT"},
     "billing": {"payment_option": "TEXT", "payment_option_at": "TEXT", "quick_pay_percent": "REAL", "quick_pay_deadline": "TEXT",
                 "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT",
@@ -272,14 +272,37 @@ class Kickoff:
         }
 
     # ------------------------------------------------------------------ customer-facing views
+    def _persist_payer_count(self, rc: dict, derived: dict) -> None:
+        """Store the derived purchased-payer audit on the recap when it is missing or stale (merge-only)."""
+        sid = rc.get("submission_id")
+        if not sid:
+            return
+        if (rc.get("payer_count") == derived["count"] and rc.get("payer_count_source") == derived["source"]
+                and (rc.get("payer_count_flag") or None) == (derived["flag"] or None)
+                and rc.get("payer_count_lines_json")):
+            return
+        self.db.execute(
+            f"UPDATE {self.t('deal_recap')} SET payer_count = ?, payer_count_source = ?, payer_count_lines_json = ?, payer_count_flag = ? WHERE submission_id = ?",
+            (derived["count"], derived["source"], json.dumps(derived["lines"]), derived["flag"], sid))
+        rc["payer_count"] = derived["count"]
+        rc["payer_count_source"] = derived["source"]
+        rc["payer_count_lines_json"] = json.dumps(derived["lines"])
+        rc["payer_count_flag"] = derived["flag"]
+
     def recap_public(self, sub_id: int) -> dict | None:
+
         rc = self.recap_row(sub_id)
         if not rc or not rc["published"]:
             return None
+        items = _jl(rc["line_items_json"])
+        derived = billing.purchased_payer_count(items)
+        self._persist_payer_count(rc, derived)
         return {"summary": rc["summary"] or "", "summary_bullets": _jl(rc.get("summary_bullets_json")), "goals": _jl(rc["goals_json"]), "special_notes": _jl(rc["special_notes_json"]),
                 "start_date": rc["start_date"], "provider_count": rc["provider_count"], "provider_count_source": rc.get("provider_count_source") or "",
-                "payer_count": rc["payer_count"], "location": rc["location"] or "",
-                "line_items": _jl(rc["line_items_json"]), "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
+                "payer_count": derived["count"], "payer_count_source": derived["source"] or "",
+                "payer_count_lines": derived["lines"], "payer_count_flag": derived["flag"] or "",
+                "location": rc["location"] or "",
+                "line_items": items, "one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
                 "terms": _jl(rc["terms_text_json"]), "confirmed": rc["customer_confirmed"] or "", "correction": rc["customer_correction"] or "",
                 "billing_home": rc.get("billing_home") or self.app}
 
@@ -352,13 +375,18 @@ class Kickoff:
                 "special_notes_json": json.dumps(_strs(rc.get("special_notes"))), "start_date": _dstr(rc.get("start_date")) or None,
                 "provider_count": pc if isinstance(pc, int) and 0 < pc < 1000 else None,
                 "provider_count_source": (_s(rc.get("provider_count_source"), 20).lower() if _s(rc.get("provider_count_source"), 20).lower() in ("qwilr", "hubspot") else None),
-                "payer_count": rc.get("payer_count") if isinstance(rc.get("payer_count"), int) and 0 < rc["payer_count"] < 500 else None,
+                "payer_count": None,
                 "location": _s(rc.get("location"), 120), "line_items_json": json.dumps(items),
                 "one_time_total": num("one_time_total"), "recurring_monthly": num("recurring_monthly"),
                 "payment_terms_json": json.dumps(terms)[:20000], "terms_text_json": json.dumps(_strs(rc.get("terms_text"), 10, 400)),
                 "payment_terms_raw": _s(rc.get("payment_terms_raw"), 8000) or None,
                 "accepted": 1 if rc.get("accepted") in (True, 1, "1") else 0, "accepted_at": _s(rc.get("accepted_at"), 40) or None,
                 "published": published, "billing_home": home, "source": _s(b.get("source"), 40) or "qwilr", "pushed_at": self.iso(self.now())}
+        derived = billing.purchased_payer_count(items)
+        vals["payer_count"] = derived["count"]
+        vals["payer_count_source"] = derived["source"]
+        vals["payer_count_lines_json"] = json.dumps(derived["lines"])
+        vals["payer_count_flag"] = derived["flag"]
         cols = ", ".join(vals)
         self.db.execute(f"INSERT INTO {self.t('deal_recap')} (submission_id, {cols}) VALUES (?{', ?' * len(vals)}) ON CONFLICT (submission_id) DO UPDATE SET " +
                         ", ".join(f"{k} = excluded.{k}" for k in vals), (sub_id, *vals.values()))
@@ -524,13 +552,16 @@ class Kickoff:
                "first_payment": self.first_payment_view(sub_id),
                "stripe_invoices_enabled": billing.stripe_invoices_enabled()}
         if rc:
-            out["recap"] = {k: rc.get(k) for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "provider_count_source", "payer_count",
+            derived = billing.purchased_payer_count(_jl(rc["line_items_json"]))
+            self._persist_payer_count(rc, derived)
+            out["recap"] = {k: rc.get(k) for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "provider_count_source", "payer_count", "payer_count_source", "payer_count_flag",
                                                    "location", "one_time_total", "recurring_monthly", "accepted", "accepted_at", "published",
                                                    "customer_confirmed", "customer_correction", "confirmed_at", "source", "pushed_at", "billing_home")}
             out["recap"]["billing_home"] = out["recap"]["billing_home"] or self.app
             out["recap"].update(summary_bullets=_jl(rc.get("summary_bullets_json")), goals=_jl(rc["goals_json"]), special_notes=_jl(rc["special_notes_json"]),
                                 line_items=_jl(rc["line_items_json"]),
-                                terms=_jl(rc["terms_text_json"]), payment_terms=_jd(rc["payment_terms_json"]), schedule_notes=_jl(rc["schedule_notes_json"]))
+                                terms=_jl(rc["terms_text_json"]), payment_terms=_jd(rc["payment_terms_json"]), schedule_notes=_jl(rc["schedule_notes_json"]),
+                                payer_count=derived["count"], payer_count_source=derived["source"], payer_count_lines=derived["lines"], payer_count_flag=derived["flag"])
         return out
 
 
