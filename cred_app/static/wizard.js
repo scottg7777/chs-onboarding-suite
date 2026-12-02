@@ -1123,7 +1123,7 @@
     const r = BAA.record, signed = !!r;
     const tools = `<div class="btn-row baa-tools"><a class="btn btn-ghost btn-small" href="${baaLink(true)}" target="_blank" rel="noopener">Print / open PDF</a><a class="btn btn-ghost btn-small" href="${baaLink(false)}" download>${signed ? "Download your signed copy (PDF)" : "Download PDF"}</a></div>`;
     const back = S.status && !editable() ? `<div class="btn-row"><button class="btn btn-ghost" type="button" id="baa-back">Back</button></div>` : "";
-    const head = `${eb(15)}<h1>Business Associate Agreement</h1>`;
+    const head = `${editBanner()}${eb(15)}<h1>Business Associate Agreement</h1>`;
     if (signed) {
       const cs = r.countersigned ? `Countersigned by ${esc(r.cs_name)} (${esc(r.cs_title)}) for Continuant Healthcare Solutions. This agreement is fully executed.` : "Continuant Healthcare Solutions will countersign, and the fully executed copy will then be available here.";
       return `${head}<div class="callout ok baa-status"><b>✓ Signed</b> by ${esc(r.signer_name)}, ${esc(r.signer_title)} on ${esc(r.agreement_date)}.<br>${cs}</div>
