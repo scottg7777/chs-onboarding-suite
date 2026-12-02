@@ -48,9 +48,12 @@
     const items = (r.line_items || []).map((x) => `<tr><td>${esc(x.name)}${x.qty && x.qty !== 1 ? ` <span class="muted">× ${x.qty}</span>` : ""}</td><td class="num">${money(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}</td></tr>`).join("");
     const conf = r.confirmed || "";
     const p = S.payments;
-    const firstDue = p && p.items ? p.items.find((x) => x.status === "due" && x.kind === "one_time") : null;
-    const teaser = p && p.billed_elsewhere ? `<div class="pay-teaser">💳 Your invoice and payment options are in your ${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"} form.</div>`
-      : p && p.items && p.items.length ? `<div class="pay-teaser">💳 ${p.quick_pay && p.quick_pay.available ? `Pay in full by ${esc(longDate(p.quick_pay.deadline))} and save ${p.quick_pay.percent}%, or pay on the regular schedule.` : firstDue ? `Your first invoice (<b>${esc(firstDue.amount)}</b>) is ready.` : "Your payment schedule is ready."} <button class="btn-link" type="button" data-gopay="1">See invoice &amp; payment options</button></div>` : "";
+    const fp = p && p.first_payment;
+    const teaser = p && p.billed_elsewhere ? `<div class="pay-teaser">💳 Your invoice is in your ${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"} form.</div>`
+      : fp && fp.paid ? `<div class="pay-teaser">💳 Your first invoice is paid. Thank you. <button class="btn-link" type="button" data-gopay="1">See invoice</button></div>`
+      : fp && fp.available ? `<div class="pay-teaser">💳 ${fp.quick_pay && fp.quick_pay.available ? `Your first invoice is <b>${esc(fp.due_now)}</b>. Pay the full project fee by ${esc(longDate(fp.quick_pay.deadline))} and save ${esc(fp.quick_pay.percent)}%.` : `Your first invoice (<b>${esc(fp.due_now)}</b>) is ready.`} <button class="btn-link" type="button" data-gopay="1">See invoice &amp; payment options</button></div>`
+      : fp && fp.reason === "no_setup_due" ? `<div class="pay-teaser">💳 There is no setup or initial payment due on your agreement. <button class="btn-link" type="button" data-gopay="1">See invoice</button></div>`
+      : "";
     const hasBullets = Array.isArray(r.summary_bullets) && r.summary_bullets.some((x) => String(x || "").trim());
     return `<div class="recap" id="recap"><p class="eyebrow">Executive Summary</p>
       ${recapSummaryHtml(r)}
@@ -65,53 +68,66 @@
     </div>`;
   }
 
-  /* Invoice & payment section (end of the process). Quick-pay: pay the whole one-time balance now at the discount,
-     shown next to the standard schedule until the deadline. Monthly maintenance is never discounted. */
-  const PAYLAB = { due: ["bad", "Due now"], scheduled: ["warn", "Scheduled"], paid: ["ok", "Paid"], waiting: ["", "After project completion"], active: ["ok", "Active"], cancelled: ["", "Cancelled"] };
+  /* Invoice & payment: first payment only (setup / initial installment per the signed Qwilr terms).
+     Monthly maintenance, RCM minimums and later installments are never shown here. */
   function paySection(S, o = {}) {
     const p = S.payments; if (!p) return "";
     if (p.billed_elsewhere) {
-      return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your payment schedule</h2>
-        <p class="lead">One agreement, one invoice: your payment options are in your <b>${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"}</b> form (same private-link email from your Continuant Healthcare Solutions team).</p></div>`;
+      return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your first invoice</h2>
+        <p class="lead">Your invoice is in your <b>${p.billed_elsewhere === "cred" ? "Credentialing Kickoff" : "RCM Onboarding"}</b> form (same private-link email from your Continuant Healthcare Solutions team).</p></div>`;
     }
-    if (!p.items || !p.items.length) return "";
-    const qp = p.quick_pay;
-    const fullPaid = qp && qp.used;
-    const rows = p.items.map((x) => {
-      const [cls, lab] = PAYLAB[x.status] || ["", x.status];
-      const canPay = p.stripe_enabled && ((x.kind === "one_time" && ["due", "scheduled"].includes(x.status)) || (x.kind === "maintenance" && x.status === "due"));
-      const when = x.status === "paid" ? `Paid ${fmtDate((x.paid_at || "").slice(0, 10))}${x.paid_option === "quick_pay_full" ? " · paid in full (quick-pay)" : ""}` : x.kind === "maintenance" ? esc(x.due_label) : x.status === "due" ? "Due now" : `${esc(x.due_label)} · ${fmtDate(x.due_date)}`;
-      return `<tr><td><b>${esc(x.label)}</b><div class="hint">${when}</div></td><td class="num">${esc(x.amount)}${x.kind === "maintenance" ? "/month" : ""}</td>
-        <td><span class="pill ${cls}">${lab}</span></td><td>${canPay ? `<button class="btn ${x.status === "due" ? "btn-primary" : "btn-ghost"} btn-small" type="button" data-pay="${x.id}">${x.kind === "maintenance" ? "Start monthly plan" : x.status === "due" ? "Pay now" : "Pay early"}</button>` : ""}</td></tr>`;
-    }).join("");
-    const maint = p.items.find((x) => x.kind === "maintenance");
-    const firstDue = p.items.find((x) => x.kind === "one_time" && x.status === "due");
-    const terms = (S.recap && S.recap.terms) || [];
-    const quick = qp && qp.available ? `<div class="pay-options">
-        <div class="pay-opt best"><span class="pill ok">Save ${esc(qp.percent)}%</span><h3>Pay in full now and save ${esc(qp.percent)}%</h3>
-          <p class="big-amt">${esc(qp.discounted)} <s class="muted">${esc(qp.total)}</s></p>
-          <p class="hint">Pay the whole one-time balance by <b>${esc(longDate(qp.deadline))}</b> (${esc(qp.business_days)} business days after signing) and save <b>${esc(qp.savings)}</b>. Monthly fees are not discounted.</p>
-          ${p.stripe_enabled ? `<button class="btn btn-primary" type="button" data-payfull="1">Pay ${esc(qp.discounted)} now</button>` : `<p class="hint">Online payment is coming soon. Tell your Continuant Healthcare Solutions team you'd like to pay in full by ${esc(longDate(qp.deadline))} to keep the discount.</p>`}</div>
-        <div class="pay-opt"><span class="pill">Standard</span><h3>Pay on the regular schedule</h3>
-          <p class="big-amt">${firstDue ? esc(firstDue.amount) : ""} <span class="muted">${firstDue ? "now" : ""}</span></p>
-          <p class="hint">The rest follows the agreement's payment plan, shown below.</p></div></div>` : "";
-    return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your payment schedule</h2>
-      <p class="lead">Based on the agreement you signed. ${fullPaid ? `<b>Paid in full with your ${esc(qp.percent)}% quick-pay discount. Thank you!</b>` : p.due_now_cents ? (quick ? "Choose how you'd like to pay:" : "The first payment is due now.") : ""}</p>
-      ${quick}
-      <div class="tablewrap"><table class="pay-t"><tbody>${rows}</tbody></table></div>
-      ${maint && maint.status === "waiting" ? `<p class="hint">Monthly fees (${esc(maint.amount)}/month) do not start until your initial ${esc(o.project || "project")} is complete. We'll let you know before the first monthly charge.</p>` : ""}
-      ${p.stripe_enabled ? `<p class="hint">🔒 Payments are processed securely by Stripe in a new tab. We never see or store your card number.</p>`
-        : `<div class="callout"><b>Online payment setup is coming soon.</b> Your Continuant Healthcare Solutions team will send you payment instructions. Nothing is due through this page yet.</div>`}
-      ${terms.length ? `<details class="terms"><summary>Payment terms</summary><ul>${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}
+    const fp = p.first_payment;
+    if (!fp) return "";
+    const qp = (fp.quick_pay && fp.quick_pay.available) ? fp.quick_pay : (p.quick_pay && p.quick_pay.available ? p.quick_pay : null);
+    const paid = fp.paid;
+    const usedQp = (fp.paid_option === "quick_pay_full") || (qp && qp.used) || (p.quick_pay && p.quick_pay.used);
+    const terms = fp.terms || [];
+    const lineRows = (fp.lines || []).map((x) => `<tr><td><b>${esc(x.name)}</b>${x.qty && Number(x.qty) !== 1 ? `<div class="hint">Qty ${esc(x.qty)}${x.unit_price_cents != null ? " · " + cents(x.unit_price_cents) + " each" : ""}</div>` : ""}${x.note && x.note !== "Due now" ? `<div class="hint">${esc(x.note)}</div>` : ""}</td><td class="num">${esc(x.amount)}</td></tr>`).join("");
+    const table = fp.lines && fp.lines.length ? `<div class="tablewrap"><table class="pay-t"><tbody>${lineRows}
+        <tr class="pay-total"><td><b>Total due now</b></td><td class="num">${esc(paid ? (usedQp && p.quick_pay ? p.quick_pay.discounted : fp.due_now) : fp.due_now)}</td></tr>
+      </tbody></table></div>` : "";
+    let body;
+    if (paid) {
+      body = `<p class="lead"><b>Paid${fp.paid_at ? " " + esc(fmtDate(String(fp.paid_at).slice(0, 10))) : ""}${usedQp && (fp.quick_pay || p.quick_pay) ? ` with your ${(fp.quick_pay || p.quick_pay).percent}% quick-pay discount` : ""}. Thank you!</b></p>${table}`;
+    } else if (fp.reason === "no_setup_due") {
+      body = `<p class="lead">There is no setup or initial payment due on your signed agreement.</p>`;
+    } else if (fp.ambiguous) {
+      body = `<p class="lead">Your Continuant Healthcare Solutions team will confirm the first invoice from your signed agreement before it is sent.</p>`;
+    } else if (!fp.available) {
+      body = `<p class="lead">No first invoice is ready yet.</p>`;
+    } else {
+      const payBtn = p.stripe_enabled
+        ? `<button class="btn btn-primary" type="button" data-invoice="first_payment">Pay ${esc(fp.due_now)} now</button>`
+        : `<div class="callout invoice-soon"><b>Invoice will be sent.</b> Your Continuant Healthcare Solutions team will send this invoice to you. Nothing is due through this page yet.</div>`;
+      const quick = qp && qp.available ? `<div class="pay-options">
+          <div class="pay-opt best"><span class="pill ok">Save ${esc(qp.percent)}%</span><h3>Pay the project fee in full and save ${esc(qp.percent)}%</h3>
+            <p class="big-amt">${esc(qp.discounted)} <s class="muted">${esc(qp.total)}</s></p>
+            <p class="hint">Pay the full setup / project fee by <b>${esc(longDate(qp.deadline))}</b> (${esc(qp.business_days)} business days after signing) and save <b>${esc(qp.savings)}</b>.</p>
+            ${p.stripe_enabled ? `<button class="btn btn-primary" type="button" data-invoice="quick_pay_full">Pay ${esc(qp.discounted)} now</button>` : `<p class="hint">To keep the discount, tell your Continuant Healthcare Solutions team you'd like to pay in full by ${esc(longDate(qp.deadline))}.</p>`}</div>
+          <div class="pay-opt"><span class="pill">First invoice</span><h3>Pay the amount due now</h3>
+            <p class="big-amt">${esc(fp.due_now)}</p>
+            <p class="hint">${fp.percent && fp.percent < 100 ? `${esc(fp.percent)}% of the setup fee, as in your agreement.` : "The setup / initial payment in your agreement."}</p>
+            ${p.stripe_enabled ? payBtn : ""}</div></div>` : "";
+      body = `<p class="lead">Based on the agreement you signed.${qp && qp.available ? " You can pay the amount due now, or pay the full project fee within the quick-pay window and save." : " This invoice is the first payment only."}</p>
+        ${quick}
+        ${table}
+        ${!(qp && qp.available) ? payBtn : (p.stripe_enabled ? "" : payBtn)}
+        ${p.stripe_enabled ? `<p class="hint">🔒 Pay securely through the Stripe invoice in a new tab. We never see or store your card number.</p>` : ""}`;
+    }
+    return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your first invoice</h2>
+      ${body}
+      ${terms.length ? `<div class="terms open-terms"><p class="eyebrow">Payment terms for this invoice</p><ul>${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></div>` : ""}
     </div>`;
   }
   async function startPay(btn, api, toast) {
     btn.disabled = true;
     const w = window.open("", "_blank");
     try {
-      const d = await api("POST", btn.dataset.payfull ? "/pay-in-full/checkout" : `/payments/${encodeURIComponent(btn.dataset.pay)}/checkout`, {});
+      const kind = btn.dataset.invoice;
+      const path = kind ? "/invoice/create" : (btn.dataset.payfull ? "/pay-in-full/checkout" : `/payments/${encodeURIComponent(btn.dataset.pay)}/checkout`);
+      const d = await api("POST", path, kind ? { kind } : {});
       if (w) w.location.href = d.url; else location.href = d.url;
-      toast("The secure payment page opened in a new tab.");
+      toast("The secure invoice opened in a new tab.");
     } catch (e) { if (w) w.close(); toast(e.message); } finally { btn.disabled = false; }
   }
 

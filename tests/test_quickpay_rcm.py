@@ -95,10 +95,11 @@ def test_quick_pay_offer_and_deadline(deal):
     qp = p["quick_pay"]
     assert qp["available"] and qp["discounted"] == "$4,085" and qp["savings"] == "$215" and qp["total"] == "$4,300"
     assert qp["deadline"] == billing.add_business_days(TODAY, 10).isoformat()
-    assert [x["amount_cents"] for x in p["items"]] == [215000, 215000, 10000]          # standard schedule still shown
+    assert [x["amount_cents"] for x in p["items"]] == [215000]                         # first payment only (no later installment or monthly)
+    assert p["first_payment"]["due_now_cents"] == 215000 and p["first_payment"]["setup_cents"] == 430000
     if not p["stripe_enabled"]:
-        r = c.post(f"/api/f/{f['token']}/pay-in-full/checkout")
-        assert r.status_code == 503 and "coming soon" in r.json()["detail"]
+        r = c.post(f"/api/f/{f['token']}/invoice/create", json={"kind": "quick_pay_full"})
+        assert r.status_code == 503 and "will be sent" in r.json()["detail"].lower()
     b = a.get(f"/cred/api/admin/submissions/{f['id']}").json()["billing"]
     assert b["billing"]["payment_option_label"] == "Not chosen yet" and b["quick_pay"]["available"] is True
     assert any("Quick-pay discount: 5%" in n for n in b["recap"]["schedule_notes"])
@@ -136,7 +137,7 @@ def test_quick_pay_webhook_marks_all_paid(deal):
     f = _provision("cred", deal["deal"], deal["hs"]); deal["made"].append(("cred", f["id"]))
     s, c, a = _sync("cred"), httpx.Client(base_url=f"{BASE}/cred", timeout=60), _admin("cred")
     s.post("/api/sync/deal-recap", json={"deal_id": deal["deal"], "publish": True, "recap": recap(TODAY.isoformat())})
-    ids = [p["id"] for p in c.get(f"/api/f/{f['token']}").json()["payments"]["items"] if p["kind"] == "one_time"]
+    ids = [p["id"] for p in a.get(f"/cred/api/admin/submissions/{f['id']}").json()["billing"]["payments"] if p["kind"] == "one_time"]
     ev = {"id": f"evt_test_{random.randint(1, 10**9)}", "type": "checkout.session.completed",
           "data": {"object": {"id": "cs_test_synthetic_full", "mode": "payment", "payment_status": "paid", "status": "complete", "amount_total": 408500,
                               "customer": "cus_test_synthetic", "payment_intent": None,

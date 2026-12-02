@@ -795,7 +795,7 @@ def robots():
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "store": "sqlite", "encryption": bool(FERNET)}
+    return {"ok": True, "store": "sqlite", "encryption": bool(FERNET), "stripe": "configured" if billing.stripe_secret() else "off"}
 
 
 @app.get("/api/lists")

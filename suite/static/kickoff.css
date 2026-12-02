@@ -89,3 +89,10 @@ ul.npi-pick{margin:6px 0 12px;padding-left:18px;font-size:14px}ul.npi-pick .btn-
 .record-card.none[aria-checked=true] .rs-check{background:#8a4b00;border-color:#8a4b00}
 
 .fact .fact-src{display:block;font-size:11px;font-style:normal;color:#6b7a74;margin-top:1px}
+
+tr.pay-total td{border-top:2px solid var(--navy);font-size:16px;padding-top:12px}
+.invoice-soon{margin-top:12px}
+.terms.open-terms{margin-top:16px}
+.terms.open-terms .eyebrow{margin-bottom:6px}
+.terms.open-terms ul{margin:0;padding-left:1.2em}
+.terms.open-terms li{margin:4px 0}

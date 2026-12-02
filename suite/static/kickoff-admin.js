@@ -12,8 +12,8 @@
 
   function tab(b) {
     const r = b.recap, pays = b.payments || [], bill = b.billing || {}, qp = b.quick_pay;
-    const stripe = b.stripe_mode === "off" ? '<span class="pill warn">Stripe not configured: customers see "payment setup coming soon"</span>'
-      : `<span class="pill ok">Stripe ${esc(b.stripe_mode)} mode</span>${b.webhook_configured ? "" : ' <span class="pill bad">webhook secret missing</span>'}`;
+    const stripe = !b.stripe_invoices_enabled ? '<span class="pill warn">Stripe invoices not enabled: customers see "Invoice will be sent"</span>'
+      : `<span class="pill ok">Stripe ${esc(b.stripe_mode)} mode (invoices on)</span>${b.webhook_configured ? "" : ' <span class="pill bad">webhook secret missing</span>'}`;
     if (!r) return `<p class="muted">No signed Qwilr proposal recap has been pushed for this form yet (box: <code>pending_cw_onboarding.py --push-recap</code>).</p><p>${stripe}</p>`;
     const elsewhere = r.billing_home && r.billing_home !== b.app;
     const st = { due: "bad", scheduled: "warn", paid: "ok", active: "ok", waiting: "", cancelled: "" };
@@ -29,6 +29,16 @@
         ["Pushed", `${local(r.pushed_at)} · ${r.source || ""}`]])}</div>`;
     if (elsewhere) return h + `<div class="callout">This deal is billed in the <b>${esc(APPN[r.billing_home] || r.billing_home)}</b> form (one agreement, one invoice). The customer's form here shows the recap and points them there to pay.</div>`;
     h += `<div class="toolbar mt"><h3 class="grow">Payment option chosen: <span class="pill ${bill.payment_option ? "ok" : ""}">${esc(bill.payment_option_label || "Not chosen yet")}</span></h3></div>`;
+    const fp = b.first_payment;
+    if (fp) {
+      const flines = (fp.lines || []).map((x) => `${x.name}: ${x.amount}`).join(" · ");
+      h += `<div class="callout"><b>Customer first invoice</b> (setup / initial payment only; monthly fees and later installments are hidden from the customer):
+        ${fp.ambiguous ? '<span class="pill bad">Terms need review — amount was not guessed</span> ' : ""}
+        ${fp.reason === "no_setup_due" ? "No setup or initial payment due." : `Due now <b>${esc(fp.due_now)}</b> of setup ${esc(fp.setup)}${fp.percent && fp.percent < 100 ? " (" + esc(fp.percent) + "% up front)" : ""}.`}
+        ${flines ? `<div class="rule">${esc(flines)}</div>` : ""}
+        ${fp.paid ? `<span class="pill ok">Paid ${md(fp.paid_at)}</span>` : ""}
+        ${bill.first_invoice_id ? `<span class="pill">Stripe invoice created</span>` : ""}</div>`;
+    }
     if (qp) {
       h += `<div class="callout"><b>Quick-pay discount</b> (from the terms): ${esc(qp.percent)}% off the one-time balance when paid in full within ${esc(qp.business_days)} business days of signing.
         Regular ${cents(qp.total_cents)} → <b>${cents(qp.discounted_cents)}</b> (saves ${cents(qp.savings_cents)}). Deadline <b>${md(qp.deadline)}</b> (counted from ${md(qp.anchor)}${r.accepted_at ? ", the signing date" : ", the start date: the Qwilr page isn't marked accepted yet"}; weekends and federal holidays skipped).
@@ -44,7 +54,7 @@
       <td class="rule">${esc(p.stripe_subscription_id || p.stripe_payment_intent || (p.stripe_session_id ? "checkout started" : ""))}</td>
       <td>${["paid", "active"].includes(p.status) ? (p.paid_via === "offline" ? `<button class="btn-link" data-kunpaid="${p.id}" type="button">Undo</button>` : "") : `<button class="btn btn-ghost btn-small" data-kmarkpaid="${p.id}" type="button">Mark paid (offline)</button>`}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">No installments.</p>';
     if ((r.schedule_notes || []).length) h += `<div class="callout"><b>Schedule notes</b><ul>${r.schedule_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
-    h += `<p class="hint">First payment is due immediately; later installments follow the Qwilr terms from the signing date. Monthly fees start only when you mark the project complete${bill.has_card ? " (the card saved at the first payment is charged automatically)" : ""}.</p>`;
+    h += `<p class="hint">The customer invoice is the first payment only (per the signed Qwilr terms). The full schedule below is for the team. Monthly fees, if any, are not invoiced on the customer page.</p>`;
     return h;
   }
 

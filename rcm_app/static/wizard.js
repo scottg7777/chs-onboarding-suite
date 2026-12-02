@@ -437,7 +437,7 @@
       dirty = true; await saveNow(); render(true); return;
     }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
-    if (t.dataset.pay || t.dataset.payfull) return KUI.startPay(t, api, toast);
+    if (t.dataset.pay || t.dataset.payfull || t.dataset.invoice) return KUI.startPay(t, api, toast);
     if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }
     if (t.dataset.verify) return KUI.verifyAddress(LCTX, t);
     if (t.dataset.useaddr) return KUI.useAddress(LCTX);

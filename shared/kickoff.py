@@ -91,10 +91,12 @@ CREATE INDEX IF NOT EXISTS ix_{P}pay_sub ON {P}_payments(submission_id)
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT"},
+    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT", "payment_terms_raw": "TEXT"},
     "payments": {"paid_cents": "INTEGER", "paid_option": "TEXT"},
     "billing": {"payment_option": "TEXT", "payment_option_at": "TEXT", "quick_pay_percent": "REAL", "quick_pay_deadline": "TEXT",
-                "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT"},
+                "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT",
+                "first_invoice_id": "TEXT", "first_invoice_url": "TEXT", "first_invoice_cents": "INTEGER",
+                "first_invoice_kind": "TEXT", "first_invoice_at": "TEXT", "first_invoice_paid_at": "TEXT"},
 }
 
 
@@ -171,7 +173,8 @@ class Kickoff:
         paid = self.db.all(f"SELECT * FROM {T} WHERE submission_id = ? AND status IN ('paid', 'active')", (sub_id,))
         if paid and not force:
             return {"rebuilt": False, "reason": "locked (a payment was already made)"}
-        recap = {"one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"], "payment_terms": _jd(rc["payment_terms_json"])}
+        recap = {"one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
+                "payment_terms": _jd(rc["payment_terms_json"]), "line_items": _jl(rc.get("line_items_json"))}
         rows, notes = billing.build_schedule(recap, self.anchor(rc), self.today(), self.project_label, self.maint_label, self.maint_wait)
         qp = billing.quick_pay_terms(recap["payment_terms"])
         if qp:
@@ -233,6 +236,41 @@ class Kickoff:
             offer[k.replace("_cents", "")] = money(offer[k])
         return offer
 
+    def first_payment_view(self, sub_id: int, rows: list[dict] | None = None) -> dict | None:
+        """Customer first invoice from the stored Qwilr recap (setup / initial installment only)."""
+        rc = self.recap_row(sub_id)
+        if not rc:
+            return None
+        recap = {"one_time_total": rc["one_time_total"], "recurring_monthly": rc["recurring_monthly"],
+                 "payment_terms": _jd(rc["payment_terms_json"]), "line_items": _jl(rc.get("line_items_json")),
+                 "terms_text": _jl(rc.get("terms_text_json")), "accepted_at": rc.get("accepted_at"), "start_date": rc.get("start_date"),
+                 "payment_terms_raw": rc.get("payment_terms_raw") or ""}
+        fp = billing.first_payment(recap, self.today(), anchor=self.anchor(rc))
+        rows = rows if rows is not None else self.payments_rows(sub_id)
+        first = next((p for p in rows if p["kind"] == "one_time" and p.get("seq") == 1), None)
+        paid = first and first["status"] == "paid"
+        bill = self.bill(sub_id)
+        qp = fp.get("quick_pay")
+        qp_pub = None
+        if qp:
+            used = bill.get("payment_option") == "quick_pay_full"
+            blocked = bool(any(p["status"] == "paid" for p in rows if p["kind"] == "one_time") and not used)
+            available = bool(qp.get("available") and not used and not blocked and fp.get("available"))
+            qp_pub = {k: qp[k] for k in ("percent", "business_days", "anchor", "deadline", "total_cents", "discounted_cents", "savings_cents", "available") if k in qp}
+            qp_pub["available"] = available
+            qp_pub["used"] = used
+            for k in ("total_cents", "discounted_cents", "savings_cents"):
+                qp_pub[k.replace("_cents", "")] = money(qp[k])
+        return {
+            "setup_cents": fp["setup_cents"], "due_now_cents": 0 if paid else fp["first_cents"], "first_cents": fp["first_cents"],
+            "percent": fp["percent"], "reason": fp["reason"], "ambiguous": fp["ambiguous"], "available": bool(fp["available"] and not paid),
+            "paid": bool(paid), "paid_at": first.get("paid_at") if first else bill.get("first_invoice_paid_at"),
+            "paid_option": (first or {}).get("paid_option") or bill.get("payment_option"),
+            "lines": [{**ln, "amount": money(ln["due_cents"]), "line_total": money(ln["line_total_cents"])} for ln in fp["lines"]],
+            "terms": fp["terms"], "flags": fp["flags"], "quick_pay": qp_pub,
+            "setup": money(fp["setup_cents"]), "due_now": money(0 if paid else fp["first_cents"]),
+        }
+
     # ------------------------------------------------------------------ customer-facing views
     def recap_public(self, sub_id: int) -> dict | None:
         rc = self.recap_row(sub_id)
@@ -252,21 +290,37 @@ class Kickoff:
         if (rc.get("billing_home") or self.app) != self.app:
             return {"billed_elsewhere": rc["billing_home"], "items": [], "stripe_enabled": billing.stripe_enabled()}
         rows = self.payments_rows(sub_id)
-        if not rows:
+        fp = self.first_payment_view(sub_id, rows)
+        if not rows and not (fp and (fp.get("lines") or fp.get("reason") == "no_setup_due")):
             return None
         keep = ("id", "seq", "kind", "label", "amount_cents", "amount", "due_date", "due_label", "status", "paid_at", "paid_option")
+        # Customer page: only the first-payment (due now) installment, never monthly or future installments.
+        first_rows = [p for p in rows if p["kind"] == "one_time" and p["status"] in ("due", "paid") and p.get("seq") == 1]
+        if not first_rows:
+            first_rows = [p for p in rows if p["kind"] == "one_time" and p["status"] == "due"][:1]
         qp = self.quick_pay(sub_id, rows)
         if qp:
             qp = {k: qp[k] for k in ("percent", "business_days", "deadline", "total_cents", "discounted_cents", "savings_cents", "total", "discounted",
                                      "savings", "available", "used") if k in qp}
             if not (qp["available"] or qp["used"]):
-                qp = None                                   # hidden once the deadline passes (or a scheduled payment was made)
+                qp = None
+            elif fp and not fp.get("available") and not (qp and qp.get("used")):
+                qp = None
         bill = self.bill(sub_id)
-        return {"stripe_enabled": billing.stripe_enabled(), "items": [{k: p.get(k) for k in keep} for p in rows],
-                "due_now_cents": sum(p["amount_cents"] for p in rows if p["status"] == "due" and p["kind"] == "one_time"),
-                "paid_cents": sum((p.get("paid_cents") or p["amount_cents"]) for p in rows if p["status"] == "paid"),
+        # Prefer classified first-payment amount when present
+        due_now = (fp or {}).get("due_now_cents")
+        if due_now is None:
+            due_now = sum(p["amount_cents"] for p in first_rows if p["status"] == "due")
+        return {"stripe_enabled": billing.stripe_invoices_enabled(), "stripe_mode": billing.stripe_mode(),
+                "items": [{k: p.get(k) for k in keep} for p in first_rows],
+                "due_now_cents": due_now,
+                "paid_cents": sum((p.get("paid_cents") or p["amount_cents"]) for p in rows if p["status"] == "paid" and p["kind"] == "one_time"),
                 "quick_pay": qp, "payment_option": bill.get("payment_option"),
-                "project_complete": bool(bill.get("project_completed_at"))}
+                "project_complete": bool(bill.get("project_completed_at")),
+                "first_payment": fp,
+                "invoice_url": bill.get("first_invoice_url") if bill.get("first_invoice_id") else None,
+                "invoice_kind": bill.get("first_invoice_kind"),
+                "invoice_will_be_sent": not billing.stripe_invoices_enabled()}
 
     # ------------------------------------------------------------------ sync
     def apply_recap(self, sub_id: int, b: dict, deal_id: int | None, hs_id: str, on_published: Callable | None = None) -> dict:
@@ -302,6 +356,7 @@ class Kickoff:
                 "location": _s(rc.get("location"), 120), "line_items_json": json.dumps(items),
                 "one_time_total": num("one_time_total"), "recurring_monthly": num("recurring_monthly"),
                 "payment_terms_json": json.dumps(terms)[:20000], "terms_text_json": json.dumps(_strs(rc.get("terms_text"), 10, 400)),
+                "payment_terms_raw": _s(rc.get("payment_terms_raw"), 8000) or None,
                 "accepted": 1 if rc.get("accepted") in (True, 1, "1") else 0, "accepted_at": _s(rc.get("accepted_at"), 40) or None,
                 "published": published, "billing_home": home, "source": _s(b.get("source"), 40) or "qwilr", "pushed_at": self.iso(self.now())}
         cols = ", ".join(vals)
@@ -324,7 +379,8 @@ class Kickoff:
                 "project_completed_at": bill.get("project_completed_at"), "payment_option": bill.get("payment_option"),
                 "recap_confirmed": rc.get("customer_confirmed"), "recap_correction": rc.get("customer_correction"),
                 "payments": [{k: p.get(k) for k in ("seq", "kind", "label", "amount_cents", "paid_cents", "due_date", "status", "paid_at", "paid_via", "paid_option")}
-                             for p in self.payments_rows(sid)]}
+                             for p in self.payments_rows(sid)],
+                "first_payment": self.first_payment_view(sid)}
 
     # ------------------------------------------------------------------ Stripe results
     def session_paid(self, cs: dict, via: str) -> bool:
@@ -414,6 +470,42 @@ class Kickoff:
             upd["stripe_payment_method"] = pm
         self.billing_upsert(sid, **upd)
 
+    def invoice_paid(self, inv: dict, via: str) -> bool:
+        """Marks the first payment (or quick-pay) paid from a Stripe Invoice object. Idempotent."""
+        md = inv.get("metadata") or {}
+        if (inv.get("status") or "") != "paid" and inv.get("paid") not in (True, 1, "true"):
+            return False
+        try:
+            sid = int(md.get("submission_id"))
+        except (TypeError, ValueError):
+            return False
+        kind = md.get("kind") or "first_payment"
+        charged = inv.get("amount_paid") if isinstance(inv.get("amount_paid"), int) else None
+        if charged is None:
+            charged = inv.get("total") if isinstance(inv.get("total"), int) else 0
+        t = self.iso(self.now())
+        cust = inv.get("customer") if isinstance(inv.get("customer"), str) else None
+        pi = inv.get("payment_intent") if isinstance(inv.get("payment_intent"), str) else None
+        # Reuse session_paid shape so one-time rows and billing.payment_option are updated consistently.
+        if kind == "quick_pay_full":
+            one = [p for p in self.payments_rows(sid) if p["kind"] == "one_time" and p["status"] != "cancelled"]
+            cs = {"id": inv.get("id"), "payment_status": "paid", "amount_total": charged, "customer": cust, "payment_intent": pi,
+                  "metadata": {"app": self.app, "submission_id": str(sid), "kind": "pay_in_full",
+                               "payment_ids": ",".join(str(p["id"]) for p in one if p["status"] != "paid"),
+                               "expected_cents": md.get("expected_cents") or "", "percent": md.get("percent") or ""}}
+            ok = self.session_paid(cs, via)
+        else:
+            first = next((p for p in self.payments_rows(sid) if p["kind"] == "one_time" and p.get("seq") == 1), None)
+            if not first:
+                return False
+            cs = {"id": inv.get("id"), "payment_status": "paid", "amount_total": charged, "customer": cust, "payment_intent": pi,
+                  "metadata": {"app": self.app, "submission_id": str(sid), "payment_id": str(first["id"])}}
+            ok = self.session_paid(cs, via)
+        if ok:
+            self.billing_upsert(sid, first_invoice_id=inv.get("id"), first_invoice_url=inv.get("hosted_invoice_url") or None,
+                                first_invoice_cents=charged, first_invoice_kind=kind, first_invoice_paid_at=t)
+        return ok
+
     # ------------------------------------------------------------------ admin view
     def billing_admin(self, sub_id: int) -> dict:
         rc = self.recap_row(sub_id)
@@ -428,7 +520,9 @@ class Kickoff:
                                          if bill.get("quick_pay_percent") else "")) if opt == "quick_pay_full" else \
             "Standard schedule" if opt == "standard" else "Not chosen yet"
         out = {"app": self.app, "stripe_mode": billing.stripe_mode(), "webhook_configured": bool(billing.stripe_webhook_secret()), "billing": b_out,
-               "recap": None, "payments": self.payments_rows(sub_id), "quick_pay": self.quick_pay(sub_id)}
+               "recap": None, "payments": self.payments_rows(sub_id), "quick_pay": self.quick_pay(sub_id),
+               "first_payment": self.first_payment_view(sub_id),
+               "stripe_invoices_enabled": billing.stripe_invoices_enabled()}
         if rc:
             out["recap"] = {k: rc.get(k) for k in ("deal_id", "hubspot_deal_id", "proposal_name", "summary", "start_date", "provider_count", "provider_count_source", "payer_count",
                                                    "location", "one_time_total", "recurring_monthly", "accepted", "accepted_at", "published",
@@ -470,7 +564,62 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
         base = H.base_url(request)
         return f"{base}/pay/return?session_id={{CHECKOUT_SESSION_ID}}", f"{base}/pay/return?cancelled=1"
 
+    @app.post("/api/f/{token}/invoice/create")
+    async def create_first_invoice(request: Request, token: str):
+        """Creates (or reuses) a Stripe Invoice for the first payment, or the quick-pay discounted project fee.
+        Test mode only; never emails the customer. Returns the hosted invoice URL."""
+        H.limit(request, "wizard")
+        row = H.sub_by_token(request, token)
+        pp = K.payments_public(row["id"])
+        if not pp or not pp.get("first_payment"):
+            raise HTTPException(404, "No invoice yet.")
+        fp = pp["first_payment"]
+        b = await H.json(request)
+        kind = _s(b.get("kind"), 20) or "first_payment"
+        if kind not in ("first_payment", "quick_pay_full"):
+            kind = "first_payment"
+        if kind == "quick_pay_full":
+            qp = fp.get("quick_pay") or {}
+            if not qp or not qp.get("available"):
+                raise HTTPException(409, "The pay-in-full discount is not available.")
+            lines = list(fp.get("lines") or [])
+            # Full setup lines, then a discount line so the invoice totals the discounted amount.
+            full_lines = [{"name": ln["name"], "due_cents": ln["line_total_cents"], "note": "Project fee"} for ln in lines]
+            full_lines.append({"name": f"Quick-pay discount ({qp['percent']:g}%)", "due_cents": -(int(qp["savings_cents"])), "note": "If paid in full now"})
+            total = int(qp["discounted_cents"])
+            memo = f"Pay in full with {qp['percent']:g}% quick-pay discount"
+            md = {"kind": "quick_pay_full", "percent": qp["percent"], "payment_ids": ",".join(str(p["id"]) for p in K.payments_rows(row["id"]) if p["kind"]=="one_time" and p["status"]!="paid")}
+        else:
+            if not fp.get("available") or not fp.get("due_now_cents"):
+                raise HTTPException(409, "Nothing is due on this first invoice." if not fp.get("ambiguous") else
+                                    "This agreement's first payment needs a review before an invoice can be issued.")
+            if fp.get("paid"):
+                raise HTTPException(409, "This invoice is already paid. Thank you!")
+            lines = fp.get("lines") or []
+            total = int(fp["due_now_cents"])
+            memo = "First payment · setup / initial installment"
+            first = next((p for p in K.payments_rows(row["id"]) if p["kind"]=="one_time" and p.get("seq")==1), None)
+            md = {"kind": "first_payment", "payment_id": first["id"] if first else ""}
+        if not billing.stripe_invoices_enabled():
+            raise HTTPException(503, "Invoice will be sent. Your Continuant Healthcare Solutions team will send this invoice to you.")
+        bill = K.bill(row["id"])
+        try:
+            inv = billing.create_first_invoice(lines if kind=="quick_pay_full" else lines, total, H.practice(row), H.email(row),
+                                               row["id"], K.app, md, existing_customer=bill.get("stripe_customer_id"),
+                                               existing_invoice=bill.get("first_invoice_id") if bill.get("first_invoice_kind")==kind else None,
+                                               memo=memo)
+        except billing.StripeError as exc:
+            K.audit(row["id"], "customer", "invoice_failed", str(exc)[:120])
+            raise HTTPException(502, "We couldn't open the invoice right now. Please try again in a few minutes.")
+        url = inv.get("hosted_invoice_url") or inv.get("invoice_pdf")
+        K.billing_upsert(row["id"], first_invoice_id=inv.get("id"), first_invoice_url=url, first_invoice_cents=total,
+                         first_invoice_kind=kind, first_invoice_at=K.iso(K.now()),
+                         stripe_customer_id=inv.get("customer") if isinstance(inv.get("customer"), str) else bill.get("stripe_customer_id"))
+        K.audit(row["id"], "customer", "invoice_created", kind)
+        return {"url": url, "invoice_id": inv.get("id"), "amount_due": inv.get("amount_due") or total, "kind": kind}
+
     @app.post("/api/f/{token}/pay-in-full/checkout")
+
     def pay_in_full(request: Request, token: str):
         """Stripe Checkout for the whole one-time balance at the quick-pay discount (until the deadline)."""
         H.limit(request, "wizard")
@@ -581,9 +730,13 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
                     k.db.execute(f"UPDATE {k.t('payments')} SET status = ?, stripe_subscription_id = ?, note = ?, updated_at = ? WHERE id = ? AND kind = 'maintenance'",
                                  (new, obj.get("id"), f"Stripe subscription {st}", k.iso(k.now()), int(md["payment_id"])))
                     handled = True
-        elif typ in ("invoice.paid", "invoice.payment_failed"):
+        elif typ in ("invoice.paid", "invoice.payment_succeeded", "invoice.payment_failed", "invoice.voided"):
+            md = obj.get("metadata") or {}
+            if typ in ("invoice.paid", "invoice.payment_succeeded") and md.get("kind") in ("first_payment", "quick_pay_full"):
+                k = REGISTRY.get(md.get("app"))
+                handled = bool(k and k.invoice_paid(obj, "webhook"))
             sub_id = obj.get("subscription") if isinstance(obj.get("subscription"), str) else None
-            if sub_id:
+            if sub_id and typ in ("invoice.paid", "invoice.payment_failed"):
                 for k in REGISTRY.values():
                     p = k.db.one(f"SELECT id, submission_id FROM {k.t('payments')} WHERE stripe_subscription_id = ?", (sub_id,))
                     if p:

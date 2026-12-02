@@ -111,13 +111,16 @@ def test_recap_preview_publish_and_payments(form):
     st = c.get(f"/api/f/{tok}").json()
     assert st["recap"]["goals"] == RECAP["goals"] and st["recap"]["provider_count"] == 2
     assert st["recap"]["summary_bullets"] == RECAP["summary_bullets"]
-    assert st["payments"]["due_now_cents"] == 215000 and st["payments"]["items"][2]["status"] == "waiting"
+    assert st["payments"]["due_now_cents"] == 215000
+    assert st["payments"]["first_payment"]["due_now_cents"] == 215000 and st["payments"]["first_payment"]["percent"] == 50
+    assert [x["kind"] for x in st["payments"]["items"]] == ["one_time"]   # customer page: first payment only
     pay1 = st["payments"]["items"][0]
     if not st["payments"]["stripe_enabled"]:
-        r = c.post(f"/api/f/{tok}/payments/{pay1['id']}/checkout")
-        assert r.status_code == 503 and "coming soon" in r.json()["detail"]
-    # maintenance can't be paid before the project is complete
-    assert c.post(f"/api/f/{tok}/payments/{st['payments']['items'][2]['id']}/checkout").status_code == 409
+        r = c.post(f"/api/f/{tok}/invoice/create", json={"kind": "first_payment"})
+        assert r.status_code == 503 and "will be sent" in r.json()["detail"].lower()
+    # maintenance is not on the customer invoice and can't be paid before the project is complete
+    maint = [p for p in a.get(f"/cred/api/admin/submissions/{form['id']}").json()["billing"]["payments"] if p["kind"] == "maintenance"][0]
+    assert c.post(f"/api/f/{tok}/payments/{maint['id']}/checkout").status_code == 409
     # customer confirms the recap (yes/no)
     st = c.put(f"/api/f/{tok}/recap-confirm", json={"confirmed": "N", "correction": "We have 3 providers now."}).json()
     assert st["recap"]["confirmed"] == "N" and "3 providers" in st["recap"]["correction"]

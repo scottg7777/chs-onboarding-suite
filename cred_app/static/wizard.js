@@ -1071,7 +1071,7 @@
     if (t.dataset.record) { await toggleRecord(t.dataset.record); return; }
     if (t.dataset.location) { await toggleLocation(t.dataset.location); return; }
     if (t.dataset.recap) { await saveRecap(t.dataset.recap, t.dataset.recap === "N" ? (recapNote ?? S.recap?.correction ?? "") : ""); render(true); return; }
-    if (t.dataset.pay || t.dataset.payfull) return startPay(t);
+    if (t.dataset.pay || t.dataset.payfull || t.dataset.invoice) return startPay(t);
     if (t.dataset.gopay) { go.anchor = "pay"; return go(REVIEW); }
     if (t.dataset.verify) return verifyAddress(t);
     if (t.dataset.useaddr) return useAddress();

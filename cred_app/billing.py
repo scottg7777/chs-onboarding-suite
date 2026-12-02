@@ -78,13 +78,267 @@ def _cents(v: Any) -> int:
         return 0
 
 
+# --------------------------------------------------------------------------- first payment (customer invoice)
+# Recurring / monthly / RCM-percent lines are never part of the first invoice, even when a parser tagged them one-time.
+_RECURRING_NAME = re.compile(
+    r"per\s+(?:provider\s+)?(?:per\s+)?month|/\s*month|per\s+month|monthly\s+(?:billing|collections|fee|fees|maintenance|package|rcm)|"
+    r"%\s*of\s+(?:total\s+)?(?:monthly\s+)?collections|whichever\s+is\s+greater|rcm\s+minimum|minimum\s+of\s*\$",
+    re.I)
+_SETUP_NAME = re.compile(
+    r"implementation|setup|onboarding|audit|contracting|credentialing audit|project fee|professional services|"
+    r"contract analysis|negotiation|flat fee|one[\s-]*time",
+    re.I)
+_DUE_SIGNATURE = re.compile(
+    r"(audit|setup|implementation|project|one[\s-]*time|credentialing)\s+(?:charges?|fees?|payment)?[^.]{0,60}"
+    r"due upon (?:signature|signing|acceptance)",
+    re.I)
+_DUE_SIGNATURE_SHORT = re.compile(r"due upon (?:signature|signing)", re.I)
+
+
+def classify_line(item: dict) -> str:
+    """'setup' (one-time project/implementation), 'recurring' (monthly / % of collections), 'zero', or 'unknown'."""
+    if not isinstance(item, dict):
+        return "unknown"
+    try:
+        qty = float(item.get("qty") or 0)
+    except (TypeError, ValueError):
+        qty = 0
+    total = _cents(item.get("line_total") if item.get("line_total") is not None else
+                   (float(item.get("qty") or 0) * float(item.get("unit_price") or 0) if item.get("unit_price") is not None else 0))
+    name = str(item.get("name") or "").strip()
+    if qty <= 0:
+        return "zero"
+    billing = str(item.get("billing_type") or item.get("billing") or "").lower()
+    freq = str(item.get("billing_frequency") or "").lower()
+    if billing.startswith(("recurring", "monthly")) or freq in ("monthly", "month", "recurring"):
+        return "recurring" if (total > 0 or _RECURRING_NAME.search(name)) else "zero"
+    if _RECURRING_NAME.search(name):
+        return "recurring"
+    if total <= 0:
+        return "zero"
+    if _SETUP_NAME.search(name) or billing.startswith("one"):
+        return "setup"
+    return "unknown"
+
+
+def line_amount_cents(item: dict) -> int:
+    if item.get("line_total") is not None:
+        return _cents(item["line_total"])
+    try:
+        return _cents(float(item.get("qty") or 0) * float(item.get("unit_price") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def classify_lines(items: list) -> dict:
+    """Splits qty>0 Qwilr lines into setup vs recurring. Flags ambiguous / mis-tagged lines."""
+    setup, recurring, zero, unknown, flags = [], [], [], [], []
+    for x in items or []:
+        if not isinstance(x, dict):
+            continue
+        kind = classify_line(x)
+        row = dict(x)
+        row["_cents"] = line_amount_cents(x)
+        row["_class"] = kind
+        if kind == "setup":
+            setup.append(row)
+        elif kind == "recurring":
+            recurring.append(row)
+            billing = str(x.get("billing_type") or x.get("billing") or "").lower()
+            if not billing.startswith(("recurring", "monthly")):
+                flags.append(f"Reclassified as monthly (name says per-month / collections), though it was stored as one-time: {str(x.get('name') or '')[:160]}")
+        elif kind == "zero":
+            if (x.get("qty") or 0) and str(x.get("name") or "").strip():
+                zero.append(row)
+        else:
+            if row["_cents"] > 0:
+                unknown.append(row)
+                flags.append(f"Could not classify this line as setup vs monthly; left out of the first invoice: {str(x.get('name') or '')[:160]}")
+    return {"setup": setup, "recurring": recurring, "zero": zero, "unknown": unknown, "flags": flags}
+
+
+def setup_totals(recap: dict) -> dict:
+    """Setup (one-time project) and recurring cents from qty>0 line items, falling back to stored totals when there are no lines."""
+    items = recap.get("line_items") if isinstance(recap.get("line_items"), list) else []
+    classified = classify_lines(items)
+    flags = list(classified["flags"])
+    setup_cents = sum(x["_cents"] for x in classified["setup"])
+    monthly_cents = sum(x["_cents"] for x in classified["recurring"])
+    stored_one = _cents(recap.get("one_time_total")) if recap.get("one_time_total") is not None else None
+    stored_mo = _cents(recap.get("recurring_monthly")) if recap.get("recurring_monthly") is not None else None
+    if classified["setup"] or classified["recurring"] or classified["unknown"]:
+        if stored_one is not None and stored_one != setup_cents:
+            flags.append(f"Stored one-time total {stored_one / 100:.2f} differs from classified setup {setup_cents / 100:.2f}; using the classified setup lines.")
+        if stored_mo is not None and monthly_cents and stored_mo != monthly_cents:
+            flags.append(f"Stored monthly total {stored_mo / 100:.2f} differs from classified monthly {monthly_cents / 100:.2f}; monthly is not invoiced on this page.")
+    elif stored_one is not None or stored_mo is not None:
+        setup_cents = stored_one or 0
+        monthly_cents = stored_mo or 0
+        if not items:
+            flags.append("No qty>0 line items on the recap; first payment uses the stored one-time total.")
+    return {"setup_cents": setup_cents, "monthly_cents": monthly_cents, "classified": classified, "flags": flags}
+
+
+def _terms_blob(terms: dict, recap: dict | None = None) -> str:
+    bits = []
+    for it in (terms or {}).get("items") or []:
+        if isinstance(it, dict) and it.get("text"):
+            bits.append(str(it["text"]))
+    for t in (recap or {}).get("terms_text") or []:
+        bits.append(str(t))
+    if recap and recap.get("payment_terms_raw"):
+        bits.append(str(recap["payment_terms_raw"]))
+    return "\n".join(bits)
+
+
+def _first_deposit(terms: dict) -> tuple[float | None, str, dict | None]:
+    """Returns (percent or None, reason, payment_plan item). None percent means no explicit plan."""
+    items = [x for x in (terms or {}).get("items") or [] if isinstance(x, dict)]
+    plan = next((x for x in items if x.get("kind") == "payment_plan" and isinstance(x.get("deposits"), list) and x["deposits"]), None)
+    if plan:
+        try:
+            pct = float((plan["deposits"][0] or {}).get("percent"))
+        except (TypeError, ValueError, IndexError):
+            pct = 0
+        if 0 < pct <= 100:
+            return pct, "payment_plan", plan
+    return None, "none", None
+
+
+def first_payment(recap: dict, today: dt.date | None = None, raw_terms: str = "", anchor: dt.date | None = None) -> dict:
+    """Customer-facing first invoice: setup / initial installment only. Never includes monthly maintenance or RCM minimums.
+
+    The signed Qwilr proposal (qty>0 line items + parsed payment terms) is the source of truth.
+    A 50/50 plan invoices the upfront half only; 'due upon signature/receipt' for a setup fee invoices that fee in full.
+    Ambiguous terms (for example a 25-30% MSA deposit range with no proposal plan) are flagged and not guessed.
+    """
+    recap = recap or {}
+    today = today or dt.date.today()
+    terms = recap.get("payment_terms") if isinstance(recap.get("payment_terms"), dict) else {}
+    if raw_terms and not recap.get("payment_terms_raw"):
+        recap = dict(recap, payment_terms_raw=raw_terms)
+    totals = setup_totals(recap)
+    flags = list(totals["flags"])
+    setup = totals["classified"]["setup"]
+    setup_cents = totals["setup_cents"]
+    blob = _terms_blob(terms, recap)
+    pct, plan_src, plan = _first_deposit(terms)
+    due_upon_signature = bool(_DUE_SIGNATURE.search(blob) or (setup_cents and _DUE_SIGNATURE_SHORT.search(blob) and "audit" in blob.lower()))
+    deposit = next((x for x in (terms.get("items") or []) if isinstance(x, dict) and x.get("kind") == "deposit"
+                    and x.get("percent_min") and x.get("percent_max") and x.get("percent_min") != x.get("percent_max")), None)
+    ambiguous = False
+    reason = ""
+    if setup_cents <= 0:
+        first_cents, reason = 0, "no_setup_due"
+        pct_used = 0.0
+        # no first invoice; monthly-only agreements are valid and must not invent a fee
+    elif due_upon_signature:
+        first_cents, pct_used, reason = setup_cents, 100.0, "due_upon_signature"
+    elif plan_src == "payment_plan" and pct is not None:
+        first_cents, pct_used, reason = int(round(setup_cents * pct / 100)), pct, "payment_plan"
+        if abs(pct - 100) < 0.05:
+            first_cents, pct_used = setup_cents, 100.0
+    elif deposit and not due_upon_signature:
+        # MSA "25-30% upon engagement" is a range, not a number we can invoice
+        first_cents, pct_used, reason = 0, 0.0, "ambiguous_deposit_range"
+        ambiguous = True
+        flags.append("Payment terms only name a 25–30% deposit range (MSA default), with no proposal-specific plan or "
+                     "'due upon signature' clause. First-payment amount was not guessed.")
+    elif any(x.get("kind") == "due_timing" and x.get("due") in ("upon_receipt", "upon_acceptance", "upon_signing") for x in (terms.get("items") or []) if isinstance(x, dict)):
+        first_cents, pct_used, reason = setup_cents, 100.0, "due_upon_receipt"
+    elif not terms.get("items") and not blob.strip():
+        first_cents, pct_used, reason = 0, 0.0, "missing_terms"
+        ambiguous = True
+        flags.append("No Qwilr payment terms are stored for this deal; first-payment due date/amount was not guessed.")
+    else:
+        # Default from MSA: invoices are due upon receipt → the full setup fee is the first invoice.
+        first_cents, pct_used, reason = setup_cents, 100.0, "due_upon_receipt_default"
+        flags.append("No proposal-specific payment plan; first invoice is the full setup fee (invoices are due upon receipt).")
+
+    # Itemize: each setup line is shown at the same percent as the first installment; last line absorbs rounding.
+    lines = []
+    if setup and first_cents > 0:
+        left = first_cents
+        n = len(setup)
+        for i, x in enumerate(setup):
+            due = left if i == n - 1 else int(round(x["_cents"] * (pct_used / 100 if pct_used else 0)))
+            left -= due
+            qty = x.get("qty")
+            unit = x.get("unit_price")
+            lines.append({
+                "name": str(x.get("name") or "Setup").strip()[:200],
+                "qty": qty, "unit_price_cents": _cents(unit) if unit is not None else None,
+                "line_total_cents": x["_cents"], "due_cents": due,
+                "note": (f"{pct_used:g}% due now" if pct_used and pct_used < 100 else "Due now"),
+            })
+    elif not setup and first_cents > 0:
+        lines.append({"name": "Initial project / setup fee", "qty": 1, "unit_price_cents": first_cents,
+                      "line_total_cents": setup_cents, "due_cents": first_cents, "note": "Due now"})
+
+    terms_out = first_payment_terms(terms, recap, reason, pct_used if setup_cents else 0) if first_cents > 0 and not ambiguous else []
+    qp = None
+    if setup_cents > 0 and not ambiguous:
+        # accepted_at else start_date else today, matching quick_pay_offer's caller
+        if anchor is None:
+            acc = recap.get("accepted_at") or recap.get("start_date")
+            try:
+                anchor = dt.date.fromisoformat(str(acc)[:10]) if acc else today
+            except ValueError:
+                anchor = today
+        qp = quick_pay_offer(terms, setup_cents, anchor, today)
+
+    return {
+        "setup_cents": setup_cents,
+        "first_cents": first_cents,
+        "percent": pct_used if setup_cents else 0,
+        "reason": reason,
+        "ambiguous": ambiguous,
+        "available": first_cents > 0 and not ambiguous,
+        "lines": lines,
+        "terms": terms_out,
+        "flags": flags,
+        "quick_pay": qp,
+        "monthly_cents": totals["monthly_cents"],  # never shown to the customer; kept for admin / tests
+    }
+
+
+def first_payment_terms(terms: dict, recap: dict, reason: str, percent: float) -> list[str]:
+    """Only the payment-term bullets that apply to this first invoice (no monthly / RCM / late-fee / future-start)."""
+    out: list[str] = []
+    blob = _terms_blob(terms, recap)
+    m = _DUE_SIGNATURE.search(blob)
+    if m:
+        sent = re.search(r"([^\n.]*" + re.escape(m.group(0)[:40]) + r"[^\n.]*\.?)", blob)
+        out.append(re.sub(r"^\s*[-•]\s*", "", (sent.group(1) if sent else m.group(0)).strip()))
+    for it in (terms.get("items") or []):
+        if not isinstance(it, dict):
+            continue
+        t = re.sub(r"^\s*[-•]\s*", "", str(it.get("text") or "")).strip()
+        k = it.get("kind")
+        if k == "payment_plan" and t and reason == "payment_plan":
+            out.append(t)
+        elif k == "due_timing" and t and "upon receipt" in t.lower():
+            out.append(t)
+        elif k in ("discount", "quick_pay") and t and re.search(r"quick[\s-]*pay", t, re.I):
+            out.append(t)
+    seen, res = set(), []
+    for t in out:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            res.append(t[:400])
+    return res[:6]
+
+
 def build_schedule(recap: dict, anchor: dt.date, today: dt.date, project_label: str = "Initial credentialing project",
                    maint_label: str = "Monthly credentialing maintenance",
                    maint_wait: str = "Starts when your credentialing project is complete") -> tuple[list[dict], list[str]]:
     """Installments from the Qwilr recap. Returns (rows, notes). Amounts are integer cents."""
     notes: list[str] = []
-    one_time = _cents(recap.get("one_time_total"))
-    monthly = _cents(recap.get("recurring_monthly"))
+    totals = setup_totals(recap)
+    one_time = totals["setup_cents"]
+    monthly = totals["monthly_cents"]
+    notes.extend(totals["flags"])
     terms = recap.get("payment_terms") if isinstance(recap.get("payment_terms"), dict) else {}
     items = [x for x in (terms.get("items") or []) if isinstance(x, dict)]
     plan = next((x for x in items if x.get("kind") == "payment_plan" and isinstance(x.get("deposits"), list) and x["deposits"]), None)
@@ -322,6 +576,69 @@ def checkout_pay_in_full(rows: list[dict], qp: dict, practice: str, email: str |
     if email:
         data["customer_email"] = email
     return stripe_call("POST", "/checkout/sessions", data, idempotency_key=f"{app}-full-{sub_id}-{ids}-{qp['discounted_cents']}-{int(time.time() // 600)}")
+
+
+def stripe_invoices_enabled() -> bool:
+    """Customer invoices are created only in Stripe test mode. Live keys never create invoices or charges from this app."""
+    return stripe_enabled() and stripe_mode() == "test"
+
+
+def ensure_customer(practice: str, email: str, existing_id: str | None, metadata: dict) -> dict:
+    if existing_id and re.fullmatch(r"cus_[A-Za-z0-9]{8,80}", existing_id or ""):
+        try:
+            return stripe_call("GET", f"/customers/{existing_id}")
+        except StripeError:
+            pass
+    data = {"name": (practice or "Customer")[:200], "metadata": metadata, "description": f"Continuant Healthcare Solutions · {practice}"[:300]}
+    if email and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        data["email"] = email
+    return stripe_call("POST", "/customers", data, idempotency_key=f"cus-{metadata.get('app')}-{metadata.get('submission_id')}-{hashlib.sha256((email or practice or '').encode()).hexdigest()[:12]}")
+
+
+def create_first_invoice(lines: list[dict], total_cents: int, practice: str, email: str, sub_id: int, app: str,
+                         metadata: dict, existing_customer: str | None = None, existing_invoice: str | None = None,
+                         memo: str = "First payment · setup / initial installment") -> dict:
+    """Creates and finalizes a Stripe Invoice (test mode only) for the first payment. Never emails the customer
+    (we do not call /invoices/:id/send). Returns the finalized invoice (hosted_invoice_url, id, amount_due)."""
+    if not stripe_invoices_enabled():
+        raise StripeError("Stripe invoices are only created in test mode.")
+    if total_cents <= 0:
+        raise StripeError("Nothing is due.")
+    md = {"app": app, "submission_id": str(sub_id), "expected_cents": str(total_cents), **{k: str(v) for k, v in metadata.items() if v is not None}}
+    if existing_invoice and re.fullmatch(r"in_[A-Za-z0-9]{8,80}", existing_invoice):
+        try:
+            inv = stripe_call("GET", f"/invoices/{existing_invoice}")
+            if inv.get("status") in ("open", "draft") and inv.get("amount_due") == total_cents and (inv.get("metadata") or {}).get("kind") == md.get("kind"):
+                if inv.get("status") == "draft":
+                    inv = stripe_call("POST", f"/invoices/{existing_invoice}/finalize", {"auto_advance": False})
+                return inv
+            if inv.get("status") in ("open", "draft"):
+                stripe_call("POST", f"/invoices/{existing_invoice}/void")
+        except StripeError:
+            pass
+    cust = ensure_customer(practice, email, existing_customer, {"app": app, "submission_id": str(sub_id)})
+    inv = stripe_call("POST", "/invoices", {
+        "customer": cust["id"], "currency": "usd", "collection_method": "send_invoice", "days_until_due": 0,
+        "auto_advance": False, "pending_invoice_items_behavior": "exclude",
+        "description": f"Continuant Healthcare Solutions · {practice} · {memo}"[:300],
+        "footer": "Continuant Healthcare Solutions. This invoice is for the initial setup / first payment in your signed agreement. Monthly fees, if any, are billed separately later.",
+        "metadata": md,
+    }, idempotency_key=f"inv-{app}-{sub_id}-{md.get('kind')}-{total_cents}-{int(time.time() // 600)}")
+    iid = inv["id"]
+    for i, line in enumerate(lines):
+        amt = int(line.get("due_cents") or 0)
+        if amt == 0:
+            continue
+        desc = line.get("name") or "Setup"
+        if line.get("note") and line["note"] not in desc:
+            desc = f"{desc} ({line['note']})"
+        stripe_call("POST", "/invoiceitems", {
+            "customer": cust["id"], "invoice": iid, "currency": "usd", "amount": amt, "description": desc[:250],
+            "metadata": {"app": app, "submission_id": str(sub_id), "seq": str(i)},
+        })
+    inv = stripe_call("POST", f"/invoices/{iid}/finalize", {"auto_advance": False},
+                      idempotency_key=f"fin-{iid}")
+    return inv
 
 
 def verify_webhook(payload: bytes, sig_header: str, secret: str, tolerance: int = 300, now: float | None = None) -> bool:

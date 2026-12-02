@@ -481,7 +481,8 @@ def robots():
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "store": "postgres" if db.IS_PG else "sqlite"}
+    from cred_app import billing as _billing
+    return {"ok": True, "store": "postgres" if db.IS_PG else "sqlite", "stripe": "configured" if _billing.stripe_secret() else "off"}
 
 
 @app.get("/api/lists")
