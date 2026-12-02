@@ -910,7 +910,7 @@
       const s = x.step;
       (by[s] = by[s] || { title: x.step_title || STEPS[s] || `Section ${s}`, items: [] }).items.push(x);
     });
-    const list = Object.keys(by).sort((a, b) => a - b).map((s) => {
+    const list = Object.keys(by).sort((a, b) => rank(+a) - rank(+b)).map((s) => {
       const g = by[s];
       return `<li class="step-label">${esc(`${rank(+s)}. ${g.title}`)}</li>` + g.items.map((i) => `<li><button class="btn-link still-jump" type="button" data-goto="${i.step}" data-focus="${esc(i.path)}">${esc(i.message)}</button></li>`).join("");
     }).join("");
