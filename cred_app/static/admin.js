@@ -137,8 +137,11 @@
         html += `</tbody></table></div>`;
       }
     } else if (tab === "info") {
-      const list = (items) => `<ul>${items.map((i) => `<li>${esc(i.message)} <span class="muted">(${esc(i.path)})</span></li>`).join("")}</ul>`;
+      const list = (items) => `<ul>${items.map((i) => `<li>${esc(i.message)} <span class="muted">(${esc(i.step_title ? i.step_title + " · " : "")}${esc(i.path)})</span></li>`).join("")}</ul>`;
       html += inf.count_note ? `<div class="risk-banner">${esc(inf.count_note)}</div>` : "";
+      const fu = inf.followups || [];
+      if (fu.length) html += `<div class="review-sec"><h3>Follow-ups recorded at submit (${fu.length})</h3>${list(fu)}</div>`;
+      html += `<div class="review-sec"><h3>Still needed (required fields)</h3>${inf.total ? `<p class="muted">${inf.total} outstanding. Skipped sections: ${(inf.skipped_steps || []).join(", ") || "none"}.</p>` : '<p class="muted">Nothing outstanding.</p>'}</div>`;
       html += `<div class="review-sec"><h3>Group</h3>${inf.group.length ? list(inf.group) : '<p class="muted">Nothing outstanding.</p>'}</div>`;
       html += inf.providers.map((p) => `<div class="review-sec"><h3>Provider: ${esc(p.name)}</h3>${list(p.items)}</div>`).join("") || '<div class="review-sec"><h3>Providers</h3><p class="muted">Nothing outstanding.</p></div>';
       const cl = d.clarifications || [];

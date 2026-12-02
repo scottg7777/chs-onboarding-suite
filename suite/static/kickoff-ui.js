@@ -20,9 +20,15 @@
     const by = S.errors_by_step || {};
     const bad = (s) => by[s] && by[s].length;
     const done = order.filter((s) => !bad(s)).length;
-    $("#sec-done").textContent = `${done} of ${order.length} sections complete`;
+    const skipped = new Set((S.skipped_steps || []).map(Number));
+    const stillN = (S.still_needed || []).filter((x) => skipped.has(+x.step) || bad(x.step)).length;
+    const stillLabel = stillN ? ` · <span class="still-count">${stillN} still needed</span>` : "";
+    $("#sec-done").innerHTML = `${done} of ${order.length} sections complete${stillLabel}`;
     $("#cheer").textContent = pct >= 100 ? "All set! 🎉" : pct >= 75 ? "Almost there!" : pct >= 50 ? "Over halfway!" : pct >= 20 ? "Great progress!" : "Great start!";
-    $("#dots").innerHTML = order.map((s, i) => `<li><button type="button" class="dot-step ${bad(s) ? "" : "ok"} ${s === step ? "cur" : ""}" data-goto="${s}" title="${esc(steps[s])}" aria-label="Section ${i + 1}: ${esc(steps[s])}${bad(s) ? "" : " (complete)"}">${bad(s) ? i + 1 : "✓"}</button><span>${esc(steps[s])}</span></li>`).join("");
+    $("#dots").innerHTML = order.map((s, i) => {
+      const still = bad(s) && (skipped.has(s) || skipped.size);
+      return `<li><button type="button" class="dot-step ${bad(s) ? (skipped.has(s) ? "still" : "") : "ok"} ${s === step ? "cur" : ""}" data-goto="${s}" title="${esc(steps[s])}${still ? " — still needed" : ""}" aria-label="Section ${i + 1}: ${esc(steps[s])}${bad(s) ? (skipped.has(s) ? " (still needed)" : "") : " (complete)"}">${bad(s) ? i + 1 : "✓"}</button><span>${esc(steps[s])}</span></li>`;
+    }).join("");
   }
 
   /* Executive Summary: bullet recap of the signed Qwilr proposal + "Did we get this right?" */

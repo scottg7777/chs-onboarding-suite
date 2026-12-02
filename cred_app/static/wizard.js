@@ -59,11 +59,12 @@
   }
   function setSave(cls, text) { $("#save").className = "save-state " + cls; $("#save-text").textContent = text; }
   function queueSave() { dirty = true; setSave("saving", "Saving…"); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 700); }
-  async function saveNow() {
+  async function saveNow(opts) {
     clearTimeout(saveTimer);
     if (!dirty || !editable()) return;
     dirty = false;
     const body = { answers: A, step };
+    if (opts && opts.skip) body.skip = true;
     const sent = { ...SENS };
     if (Object.keys(sent).length) body.sensitive = sent;
     try {
@@ -87,6 +88,7 @@
     S = d;
     A = replaceAnswers ? d.answers : keepA;
     setupIntake();
+    (S.skipped_steps || []).forEach((s) => shownErr.add(+s));
     ERRSTEP = {};
     Object.entries(S.errors_by_step || {}).forEach(([s, ks]) => (ks || []).forEach((k) => { ERRSTEP[k] = +s; }));
     paintProgress();
@@ -533,16 +535,17 @@
         <dl class="kv">${(rows[s] || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || "—")}</dd>`).join("")}</dl>
         ${byStep[s] ? `<div class="err-list"><ul>${byStep[s].slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}${byStep[s].length > 8 ? `<li>…and ${byStep[s].length - 8} more</li>` : ""}</ul></div>` : ""}</div>`;
       return `${editBanner()}<p class="eyebrow">Almost done</p><h1>Review & ${S.status === "editing" ? "resubmit" : "submit"}</h1>
-        ${n ? `<div class="err-list"><b>${n} answer${n > 1 ? "s" : ""} still need attention.</b> Use Edit to jump to each section.</div>` : `<div class="callout ok">Everything is complete. 🎉</div>`}
+        ${stillNeededBanner().head}
         ${clarPanel()}
         ${ORDER.map(block).join("")}
-        <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${n ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
+        <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${stillNeededBanner().disabled ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
         <p class="mt"><span class="hipaa">🛡️ Sensitive numbers are encrypted · private uploads</span></p>
         ${paySection()}`;
     },
     9() {
       return `<div class="center"><div class="emoji">✅</div><h1>Thank you! Your credentialing form is ${S.edit_count ? "updated" : "submitted"}.</h1>
         <p class="lead">Your Continuant Healthcare Solutions credentialing team will verify everything and start your enrollments. We'll contact you if anything else is needed. We will never ask you to email a password.</p>
+        ${followupThanks()}
         <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p>
         <div class="btn-row center-row"><button class="btn btn-ghost" type="button" id="edit">Edit my answers</button></div>
         <p class="hint">Need to change something? Click Edit. Your changes are tracked and your team is notified when you resubmit.</p></div>
@@ -796,16 +799,17 @@
         <dl class="kv">${(rows[s] || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || "—")}</dd>`).join("")}</dl>
         ${byStep[s] ? `<div class="err-list"><ul>${byStep[s].slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}${byStep[s].length > 8 ? `<li>…and ${byStep[s].length - 8} more</li>` : ""}</ul></div>` : ""}</div>`; };
       return `${editBanner()}<p class="eyebrow">Almost done</p><h1>Review & ${S.status === "editing" ? "resubmit" : "submit"}</h1>
-        ${n ? `<div class="err-list"><b>${n} answer${n > 1 ? "s" : ""} still need attention.</b> Use Edit to jump to each section.</div>` : `<div class="callout ok">Everything is complete. 🎉</div>`}
+        ${stillNeededBanner().head}
         ${clarPanel()}
         ${ORDER.map(block).join("")}
-        <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${n ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
+        <div class="btn-row"><button class="btn btn-primary" type="button" id="submit" ${stillNeededBanner().disabled ? "disabled" : ""}>${S.status === "editing" ? "Resubmit" : "Submit"}</button></div>
         <p class="mt"><span class="hipaa">🛡️ Sensitive numbers are encrypted · private uploads</span></p>
         ${paySection()}`;
     },
     9() {
       return `<div class="center"><div class="emoji">✅</div><h1>Thank you! Your onboarding form is ${S.edit_count ? "updated" : "submitted"}.</h1>
         <p class="lead">Your Continuant Healthcare Solutions team will verify everything and start ${esc(IM.products_phrase)}. We'll contact you if anything else is needed. We will never ask you to email a password.</p>
+        ${followupThanks()}
         <p class="muted">Submitted ${esc(new Date(S.submitted_at || Date.now()).toLocaleString())}</p>
         <div class="btn-row center-row"><button class="btn btn-ghost" type="button" id="edit">Edit my answers</button></div>
         <p class="hint">Need to change something? Click Edit. Your changes are tracked and your team is notified when you resubmit.</p></div>
@@ -828,6 +832,31 @@
     catch (e) { toast(e.message); } finally { loadPayers.pending = null; }
   }
 
+  function stillNeededBanner() {
+    const items = S.still_needed || [];
+    const baaBlock = items.some((x) => x.path === "baa.signed");
+    const n = items.length;
+    if (!n) return { head: `<div class="callout ok">Everything is complete. 🎉</div>`, disabled: false };
+    const by = {};
+    items.forEach((x) => {
+      const s = x.step;
+      (by[s] = by[s] || { title: x.step_title || STEPS[s] || `Section ${s}`, items: [] }).items.push(x);
+    });
+    const list = Object.keys(by).sort((a, b) => a - b).map((s) => {
+      const g = by[s];
+      return `<li class="step-label">${esc(`${rank(+s)}. ${g.title}`)}</li>` + g.items.map((i) => `<li>${esc(i.message)}</li>`).join("");
+    }).join("");
+    const note = baaBlock
+      ? `<p>Please review and sign the Business Associate Agreement before you submit.</p>`
+      : `<p>You can submit now. Your Continuant Healthcare Solutions team will follow up on the items still needed.</p>`;
+    return { head: `<div class="still-needed" id="still-needed"><b>${n} item${n > 1 ? "s" : ""} still needed</b>${note}<ul>${list}</ul></div>`, disabled: baaBlock };
+  }
+  function followupThanks() {
+    const n = (S.followups || []).length;
+    if (!n) return "";
+    return `<p class="lead">We'll follow up on ${n} item${n > 1 ? "s" : ""} that were still needed when you submitted.</p>`;
+  }
+
   // ----------------------------------------------------------------- render / errors / navigation
   function render(keepScroll) {
     const y = window.scrollY;
@@ -841,6 +870,8 @@
     $("#next").textContent = step === 0 ? "Let's start" : step === LAST ? "Review" : "Next";
     $("#next").classList.toggle("hidden", step === REVIEW);
     $("#later").classList.toggle("hidden", step >= REVIEW);
+    const skip = $("#skip");
+    if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
     refreshErrors();
     window.scrollTo(0, keepScroll ? y : 0);
   }
@@ -851,21 +882,22 @@
       el.closest(".field, .hrow, .pchosen")?.classList.toggle("has-err", !!show);
     });
   }
-  async function go(to) {
+  async function go(to, opts) {
     if (busy) return;
     busy = true;
     try {
-      dirty = true; await saveNow();
-      if (rank(to) > rank(step) && inSec(step)) {
+      dirty = true; await saveNow(opts && opts.skip ? { skip: true } : undefined);
+      if (!(opts && opts.skip) && rank(to) > rank(step) && inSec(step)) {
         const bad = Object.keys(S.errors || {}).filter((k) => stepOf(k) === step);
         if (bad.length && !shownErr.has(step)) {
           shownErr.add(step); refreshErrors();
           const el = document.querySelector(`[data-field="${CSS.escape(bad[0])}"]`);
           if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-          toast(`${bad.length} answer${bad.length > 1 ? "s" : ""} on this page still need attention. Click Next again to continue and finish later.`);
+          toast(`${bad.length} answer${bad.length > 1 ? "s" : ""} on this page still need attention. Click Next again to continue and finish later, or Skip for now.`);
           return;
         }
       }
+      if (opts && opts.skip && inSec(step)) shownErr.add(step);
       const d = await api("GET", ""); absorb(d, true);
       step = (to === 0 || to === REVIEW || inSec(to)) ? to : REVIEW;
       if (step === REVIEW) ORDER.forEach((s) => shownErr.add(s));
@@ -1122,6 +1154,7 @@
     switch (t.id) {
       case "saveclar": return saveClar(true);
       case "next": return go(nextOf(step));
+      case "skip": return go(nextOf(step), { skip: true });
       case "back": return go(prevOf(step));
       case "gopay": go.anchor = "pay"; return go(REVIEW);
       case "addlite": { const rows = get("providers.list") || []; if (rows.length < 10) rows.push({ uid: uid() }); set("providers.list", rows); dirty = true; await saveNow(); render(true); return; }

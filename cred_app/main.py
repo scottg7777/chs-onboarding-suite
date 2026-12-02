@@ -606,6 +606,46 @@ def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
     return {"errors": errs, "errors_by_step": by_step, "completeness_pct": pct}
 
 
+
+def skipped_steps_of(row: dict) -> list[int]:
+    try:
+        xs = json.loads(row.get("skipped_steps_json") or "[]")
+        return sorted({int(x) for x in xs if str(x).lstrip("-").isdigit()})
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+
+
+def mark_step_skipped(sub_id: int, step: int | None) -> None:
+    if step is None:
+        return
+    row = _row(sub_id)
+    xs = skipped_steps_of(row or {})
+    if step not in xs:
+        xs.append(int(step))
+        db.execute("UPDATE cred_submissions SET skipped_steps_json = ? WHERE id = ?", (json.dumps(sorted(set(xs))), sub_id))
+
+
+def still_needed_items(sub_id: int, ev: dict | None = None) -> list[dict]:
+    """Current required-field gaps, with step titles. Used by the customer review, progress, and admin follow-up list."""
+    ev = ev or evaluate(sub_id)
+    it = intake.by_host(sub_id)
+    titles = {sid: title for sid, (_phase, title) in intake.SECTIONS.items()}
+    items = []
+    for path, msg in (ev.get("errors") or {}).items():
+        step = intake.step_of(path, it) if it else step_of(path)
+        items.append({"path": path, "message": msg, "step": step, "step_title": titles.get(step) or f"Section {step}"})
+    items.sort(key=lambda x: (x["step"], x["path"]))
+    return items
+
+
+def followups_of(row: dict) -> list[dict]:
+    try:
+        xs = json.loads(row.get("followups_json") or "[]")
+        return xs if isinstance(xs, list) else []
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+
+
 def intake_link(request: Request, token: str) -> str:
     return f"{request.url.scheme}://{request.headers.get('host', request.url.netloc)}/intake/f/{token}"
 
@@ -638,6 +678,8 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
     if it:
         a = intake.enrich_answers(it, a)
     return {"status": r["status"], "current_step": r["current_step"], "answers": a, "masks": secure_map(row["id"]),
+            "skipped_steps": skipped_steps_of(r), "still_needed": still_needed_items(row["id"], ev),
+            "followups": followups_of(r),
             "intake": intake.public(it) if it else None, "baa": baa_state(it),
             "uploads": uploads_public(row["id"]),
             "resume_link": intake_link(request, r["token"]) if it else f"{base_url(request)}/f/{r['token']}",
@@ -862,6 +904,8 @@ async def put_answers(request: Request, token: str):
     it = intake.by_host(row["id"])
     step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
     save_answers_db(row, a, step, actor="customer")
+    if body.get("skip") is True:
+        mark_step_skipped(row["id"], step if step is not None else row.get("current_step"))
     if "matched_records_selected" in a:
         save_matched_records_selected(row["id"], a.get("matched_records_selected"))
     if "practice_locations_selected" in a or "practice_locations_other" in a:
@@ -943,15 +987,23 @@ async def submit(request: Request, token: str, background: BackgroundTasks):
     row = sub_by_token(request, token)
     _need_editable(row)
     ev = evaluate(row["id"])
-    if ev["errors"]:
-        return JSONResponse(status_code=422, content={"detail": "A few answers still need attention.", **ev})
+    errs = ev["errors"] or {}
+    # A required unsigned BAA still blocks submit; other outstanding required fields are recorded as follow-ups.
+    if "baa.signed" in errs:
+        return JSONResponse(status_code=422, content={"detail": "Please review and sign the Business Associate Agreement before you submit.", **ev})
+    followups = still_needed_items(row["id"], ev)
     a, _ = load_answers(row["id"])
     t = iso(now())
     resubmit = row["status"] == "editing"
     nchg = _record_changes(row, a) if resubmit else 0
+    pct = ev["completeness_pct"] if followups else 100
     db.execute("UPDATE cred_submissions SET status = 'submitted', submitted_at = ?, first_submitted_at = COALESCE(first_submitted_at, ?), "
-               "updated_at = ?, completeness_pct = 100, snapshot_json = ? WHERE id = ?", (t, t, t, json.dumps(a), row["id"]))
-    audit(row["id"], "customer", "resubmitted" if resubmit else "submitted", f"edit {row['edit_count']}: {nchg} change(s)" if resubmit else "")
+               "updated_at = ?, completeness_pct = ?, snapshot_json = ?, followups_json = ? WHERE id = ?",
+               (t, t, t, pct, json.dumps(a), json.dumps(followups), row["id"]))
+    note = f"edit {row['edit_count']}: {nchg} change(s)" if resubmit else ""
+    if followups:
+        note = (note + "; " if note else "") + f"{len(followups)} follow-up(s)"
+    audit(row["id"], "customer", "resubmitted" if resubmit else "submitted", note)
     it = intake.by_host(row["id"])
     n = 0
     if not it or intake.cred_sold(it):
@@ -1319,11 +1371,14 @@ def _label_for(path: str, a: dict) -> tuple[str, str]:
 
 def info_needed(sub_id: int) -> dict:
     a, r = load_answers(sub_id)
-    errs = validate(a, upload_counts(sub_id), set(secure_map(sub_id)), today_local())
+    ev = evaluate(sub_id)
+    errs = ev["errors"]
     group, prov = [], defaultdict(list)
     for k, msg in errs.items():
         bucket, who = _label_for(k, a)
-        (prov[who] if bucket == "Provider" else group).append({"path": k, "message": msg})
+        item = next((x for x in still_needed_items(sub_id, ev) if x["path"] == k),
+                    {"path": k, "message": msg, "step": None, "step_title": ""})
+        (prov[who] if bucket == "Provider" else group).append(item)
     caqh = []
     for i, p in enumerate(a["providers"]["list"]):
         n = taskgen.pname(p, i)
@@ -1337,7 +1392,8 @@ def info_needed(sub_id: int) -> dict:
     got = len(a["providers"]["list"])
     count_note = f"Deal expected {expected} provider(s); the form lists {got}." if expected and expected != got else ""
     return {"group": group, "providers": [{"name": k, "items": v} for k, v in prov.items()], "caqh_note_to_am": caqh,
-            "count_note": count_note, "total": len(errs)}
+            "count_note": count_note, "total": len(errs), "items": still_needed_items(sub_id, ev),
+            "followups": followups_of(r), "skipped_steps": skipped_steps_of(r)}
 
 
 # --------------------------------------------------------------------------- admin auth (same approach as RCM Onboarding)
