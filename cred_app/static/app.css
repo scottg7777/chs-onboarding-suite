@@ -93,6 +93,10 @@ label.inline{display:inline-flex;gap:8px;align-items:center;font-weight:500}
 
 
 /* HIPAA Business Associate Agreement (unified intake section 15) */
+@font-face{font-family:"Dancing Script";font-style:normal;font-weight:400;font-display:swap;
+  src:url("/cred/static/fonts/DancingScript-Regular.ttf") format("truetype")}
+.baa-sig-script{font-family:"Dancing Script","Segoe Script","Lucida Handwriting",cursive;font-size:1.7em;font-weight:400;
+  line-height:1.15;color:#0f172a;border-bottom:1px solid #94a3b8;padding:0 8px 0 2px;display:inline-block;min-width:8em}
 .baa-doc{max-height:62vh;overflow:auto;border:1px solid #d6d3c9;border-radius:12px;background:#fff;padding:22px 24px;margin:12px 0 16px;
   font-family:"Times New Roman",Times,Georgia,serif;font-size:15px;line-height:1.5;color:#1f2937}
 .baa-doc:focus{outline:2px solid #14b8a6;outline-offset:2px}

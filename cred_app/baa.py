@@ -7,6 +7,10 @@ and the signature block is laid out with the template's labels.
 
 Every signature stores: the exact rendered document text, its SHA-256, the signer's details, typed (and optional drawn) signature,
 both consent checkboxes, server-side UTC timestamp, client IP and user agent, plus a record hash over all of that.
+The Business Associate (Samuel Mosier) cursive signature is a rendering of the signature block, not a change to the template text;
+the document SHA-256 is computed over the legal text with the signature-block values left blank, so filling the BA "By:" and "Date:"
+lines does not change the hash. At customer signing the BA countersignature is applied automatically (same timestamp as the customer
+signature, date in Pacific time) and the record is marked fully executed. Admin countersign remains for legacy signed-but-not-executed records.
 Signed / fully executed PDFs are Fernet-encrypted at rest and served only to an admin or through the customer's own private link.
 Field values are never logged.
 """
@@ -18,6 +22,7 @@ import hashlib
 import io
 import json
 import re
+from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -29,6 +34,31 @@ BA = {"company": "Continuant Healthcare Solutions", "name": "Samuel Mosier", "ti
       "email": "contracts@continuant.com", "phone": "(206) 859-2332"}
 PLACEHOLDERS = ("{{AGREEMENT_DATE}}", "{{COVERED_ENTITY_NAME}}", "{{COVERED_ENTITY_ADDRESS}}")
 MAX_DRAWN = 250_000          # bytes of PNG data URL
+SCRIPT_FONT = "DancingScript"
+SCRIPT_FONT_PATH = Path(__file__).resolve().parent / "static" / "fonts" / "DancingScript-Regular.ttf"
+_SCRIPT_FONT_READY = False
+
+
+def mmddyyyy(d: dt.date) -> str:
+    return d.strftime("%m/%d/%Y")
+
+
+def _ensure_script_font() -> str:
+    """Register the bundled cursive TTF so ReportLab embeds it in PDFs. Returns the font name."""
+    global _SCRIPT_FONT_READY
+    if not _SCRIPT_FONT_READY:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        if not SCRIPT_FONT_PATH.is_file():
+            raise FileNotFoundError(f"missing bundled script font: {SCRIPT_FONT_PATH}")
+        pdfmetrics.registerFont(TTFont(SCRIPT_FONT, str(SCRIPT_FONT_PATH)))
+        _SCRIPT_FONT_READY = True
+    return SCRIPT_FONT
+
+
+def auto_countersigned(r: dict | None) -> bool:
+    return bool(r and r.get("cs_name") and r.get("cs_at") and r.get("signed_at") and r["cs_at"] == r["signed_at"])
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS baa_templates (
@@ -154,17 +184,39 @@ def fill(t: dict, ce_name: str, ce_addr: str, date_s: str) -> list[dict]:
     return out
 
 
-def sig_block(ce_name: str, signer: dict | None = None, cs: dict | None = None, date_s: str = "") -> dict:
+def _ba_date(cs: dict) -> str:
+    if cs.get("cs_date_short"):
+        return cs["cs_date_short"]
+    if cs.get("cs_date"):
+        return mmddyyyy(dt.date.fromisoformat(cs["cs_date"]))
+    return ""
+
+
+def sig_block(ce_name: str, signer: dict | None = None, cs: dict | None = None, date_s: str = "",
+              ba_signature_preview: bool = False) -> dict:
+    """Layout labels for the two signature columns.
+
+    The hashed document text (see doc_text) always calls this with no signer, no cs, and
+    ba_signature_preview=False, so the "By:" and "Date:" values stay blank and the SHA-256 is stable.
+    The customer preview and PDFs pass ba_signature_preview=True (cursive name, date blank) or cs
+    (cursive name + Pacific MM/DD/YYYY of the customer's signing).
+    """
     signer = signer or {}
     cs = cs or {}
+    if cs.get("cs_name"):
+        ba_by, ba_date = cs["cs_name"], _ba_date(cs)
+    elif ba_signature_preview:
+        ba_by, ba_date = BA["name"], ""
+    else:
+        ba_by, ba_date = "", ""
     return {
         "covered_entity": [("FOR COVERED ENTITY:", ""), ("", ce_name), ("By:", signer.get("typed_signature") or ""),
                            ("Print Name:", signer.get("signer_name") or ""), ("Title:", signer.get("signer_title") or ""),
                            ("Date:", date_s if signer else ""), ("Email:", signer.get("signer_email") or ""),
                            ("Phone:", signer.get("signer_phone") or "")],
-        "business_associate": [("FOR BUSINESS ASSOCIATE:", ""), ("", BA["company"]), ("By:", f"/s/ {cs['cs_name']}" if cs.get("cs_name") else ""),
+        "business_associate": [("FOR BUSINESS ASSOCIATE:", ""), ("", BA["company"]), ("By:", ba_by),
                                ("Print Name:", cs.get("cs_name") or BA["name"]), ("Title:", cs.get("cs_title") or BA["title"]),
-                               ("Date:", cs.get("cs_date_long") or ""), ("Email:", BA["email"]), ("Phone:", BA["phone"])],
+                               ("Date:", ba_date), ("Email:", BA["email"]), ("Phone:", BA["phone"])],
     }
 
 
@@ -205,7 +257,8 @@ def preview(a: dict, when: dt.datetime | None = None) -> dict:
     blocks = fill(t, name or "[Covered Entity legal name from Section 1]", addr or "[primary practice address from Section 1]", d)
     text = doc_text(blocks, name)
     return {"enabled": True, "ready": not missing, "missing": missing, "title": t["title"], "template_version": t["version"],
-            "agreement_date": d, "ce_name": name, "ce_address": addr, "blocks": blocks, "signature": sig_block(name),
+            "agreement_date": d, "ce_name": name, "ce_address": addr, "blocks": blocks,
+            "signature": sig_block(name, ba_signature_preview=True),
             "doc_sha256": sha(text), "doc_text": text, "ba": BA}
 
 
@@ -291,7 +344,7 @@ def sign(intake_id: int, host_id: int, a: dict, b: dict, ip: str, ua: str, enc: 
     if errs:
         return {"errors": errs}
     t = iso(now())
-    r = {"intake_id": intake_id, "host_submission_id": host_id, "status": "signed", "template_version": pv["template_version"],
+    r = {"intake_id": intake_id, "host_submission_id": host_id, "status": "countersigned", "template_version": pv["template_version"],
          "doc_text": pv["doc_text"], "doc_sha256": pv["doc_sha256"], "ce_name": pv["ce_name"], "ce_address": pv["ce_address"],
          "agreement_date": pv["agreement_date"], **{k: v[k] for k in ("signer_name", "signer_title", "signer_email", "signer_phone",
                                                                       "typed_signature")},
@@ -299,8 +352,17 @@ def sign(intake_id: int, host_id: int, a: dict, b: dict, ip: str, ua: str, enc: 
          "drawn_plain": v["drawn_signature"]}
     r["record_sha256"] = record_hash(r)
     r["drawn_signature_enc"] = enc(v["drawn_signature"]) if v["drawn_signature"] else None
-    pdf = build_pdf(pv["title"], json.loads(json.dumps(pv["blocks"])), r, drawn=v["drawn_signature"])
-    r["signed_pdf_enc"] = enc(base64.b64encode(pdf).decode())
+    # Auto-countersign as Samuel Mosier at the same instant; date is the Pacific calendar date of signed_at.
+    cs = {"cs_name": BA["name"], "cs_title": BA["title"], "cs_date": pacific_date(dt.datetime.fromisoformat(t)).isoformat(),
+          "cs_at": t, "cs_ip": "auto"}
+    cs["cs_record_sha256"] = sha(json.dumps({**cs, "record_sha256": r["record_sha256"], "doc_sha256": r["doc_sha256"],
+                                              "auto": True}, sort_keys=True))
+    r.update(cs)
+    blocks = json.loads(json.dumps(pv["blocks"]))
+    signed_pdf = build_pdf(pv["title"], blocks, r, drawn=v["drawn_signature"], executed=False)
+    executed_pdf = build_pdf(pv["title"], blocks, r, drawn=v["drawn_signature"], executed=True)
+    r["signed_pdf_enc"] = enc(base64.b64encode(signed_pdf).decode())
+    r["executed_pdf_enc"] = enc(base64.b64encode(executed_pdf).decode())
     r.pop("drawn_plain")
     cols = [k for k in r]
     rid = db.execute(f"INSERT INTO baa_records ({', '.join(cols)}, created_at, updated_at) VALUES ({', '.join('?' for _ in cols)}, ?, ?)",
@@ -381,13 +443,22 @@ def build_pdf(title: str, blocks: list[dict], r: dict | None, drawn: str | None 
     signer = {k: r.get(k) for k in ("typed_signature", "signer_name", "signer_title", "signer_email", "signer_phone")} if r.get("signed_at") else None
     cs = None
     if r.get("cs_name"):
-        cs = {"cs_name": r["cs_name"], "cs_title": r["cs_title"], "cs_date_long": long_date(dt.date.fromisoformat(r["cs_date"]))}
-    sb = sig_block(r.get("ce_name") or "", signer, cs, r.get("agreement_date") or "")
+        cs = {"cs_name": r["cs_name"], "cs_title": r["cs_title"], "cs_date": r["cs_date"]}
+    sb = sig_block(r.get("ce_name") or "", signer, cs, r.get("agreement_date") or "",
+                   ba_signature_preview=draft or not r.get("signed_at"))
+    script = _ensure_script_font()
 
     def col(side: str, sig_img=None) -> list:
         out = []
+        ba = side == "business_associate"
         for k, v in sb[side]:
-            if k == "By:" and v:
+            if k == "By:" and ba:
+                if v:
+                    out.append(Paragraph(f"By: <font name='{script}' size='20'>{_esc(v)}</font>",
+                                         ParagraphStyle("ba-by", parent=base, fontSize=11, leading=24, spaceAfter=2)))
+                else:
+                    out.append(Paragraph("By: ________________________", base))
+            elif k == "By:" and v:
                 if sig_img is not None:
                     out.append(sig_img)
                 out.append(Paragraph(_esc(v), sig_style))
@@ -430,7 +501,11 @@ def build_pdf(title: str, blocks: list[dict], r: dict | None, drawn: str | None 
         ]
         if r.get("cs_name"):
             cs_at = dt.datetime.fromisoformat(r["cs_at"])
-            rows += [("Countersigned by", f"{r['cs_name']}, {r['cs_title']} ({BA['company']})"), ("Countersignature date", long_date(dt.date.fromisoformat(r["cs_date"]))),
+            how = ("Applied automatically at customer signing" if auto_countersigned(r)
+                   else "Recorded by administrator")
+            rows += [("Countersigned by", f"{r['cs_name']}, {r['cs_title']} ({BA['company']})"),
+                     ("Countersignature", how),
+                     ("Countersignature date", mmddyyyy(dt.date.fromisoformat(r["cs_date"]))),
                      ("Countersigned at (server)", f"{cs_at.astimezone(PACIFIC).strftime('%B %-d, %Y %-I:%M:%S %p %Z')} ({r['cs_at']})"),
                      ("Countersignature record SHA-256", r.get("cs_record_sha256"))]
         else:
@@ -440,8 +515,10 @@ def build_pdf(title: str, blocks: list[dict], r: dict | None, drawn: str | None 
         at.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
                                 ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f1f5f9"))]))
         story += [at, Spacer(1, 10), Paragraph(
-            "The Document SHA-256 is computed over the exact text of the Agreement shown to the signer at the time of signing. "
-            "Any change to that text produces a different value.", small)]
+            "The Document SHA-256 is computed over the exact text of the Agreement shown to the signer at the time of signing, "
+            "including the signature-block labels with the By and Date values left blank. The cursive Business Associate "
+            "signature and the countersignature date are recorded in this audit trail and drawn on the signature page; "
+            "they do not change the hashed document text. Any change to that hashed text produces a different value.", small)]
     footer = ("Fully executed" if executed else "Signed by Covered Entity" if r.get("signed_at") else "Unsigned draft")
     short = (r.get("doc_sha256") or "")[:16]
 

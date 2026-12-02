@@ -2458,7 +2458,7 @@ def baa_get(request: Request, token: str):
         blocks = baa.blocks_of(r)
         return {"enabled": True, "required": baa.required(), "status": r["status"], "record": baa.public_record(r), "blocks": blocks,
                 "signature": baa.sig_block(r["ce_name"], r, ({"cs_name": r["cs_name"], "cs_title": r["cs_title"],
-                                                              "cs_date_long": baa.long_date(dt.date.fromisoformat(r["cs_date"]))} if r["cs_name"] else None),
+                                                              "cs_date": r["cs_date"]} if r["cs_name"] else None),
                                            r["agreement_date"]),
                 "doc_sha256": r["doc_sha256"], "agreement_date": r["agreement_date"], "ce_name": r["ce_name"], "ce_address": r["ce_address"],
                 "ready": True, "missing": [], "ba": baa.BA}
@@ -2488,6 +2488,8 @@ async def baa_sign(request: Request, token: str):
     if out.get("errors"):
         return JSONResponse(status_code=422, content={"detail": "A few details still need attention.", "errors": out["errors"]})
     audit(row["id"], "customer", "baa_signed", f"BAA record {out['id']}")
+    audit(row["id"], "system", "baa_auto_countersigned",
+          f"BAA record {out['id']} auto-countersigned as {baa.BA['name']}, {baa.BA['title']} at customer signing")
     return public_state(_row(row["id"]), request)
 
 
