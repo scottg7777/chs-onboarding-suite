@@ -285,6 +285,25 @@
   }
 
   // ----------------------------------------------------------------- steps
+  let hoursUndo = null;
+  const HOURS_DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
+  function hoursTable() {
+    const CW = window.CopyWeekdays;
+    const hrs = HOURS_DAYS.map(([d, name]) => {
+      const h = get(`practice.hours.${d}`) || {};
+      const copy = CW.WEEKDAYS.includes(d)
+        ? `<button class="btn-link copy-weekdays" type="button" data-copy-weekdays="${d}" aria-label="Copy ${name}'s hours to Monday through Friday">Copy to weekdays</button>`
+        : "";
+      return `<div class="hrow" data-field="practice.hours.${d}"><span>${name}</span>
+          <input type="time" aria-label="${name} opens" data-path="practice.hours.${d}.open" value="${esc(h.open || "")}" ${h.closed ? "disabled" : ""}>
+          <input type="time" aria-label="${name} closes" data-path="practice.hours.${d}.close" value="${esc(h.close || "")}" ${h.closed ? "disabled" : ""}>
+          <label class="inline"><input type="checkbox" data-closed="${d}" ${h.closed ? "checked" : ""}> Closed</label>
+          ${copy}
+          <div class="err" data-err="practice.hours.${d}"></div></div>`;
+    }).join("");
+    const note = hoursUndo ? `<div class="hours-copied" role="status">Copied to Mon–Fri. <button class="btn-link" type="button" data-undo-weekdays>Undo</button></div>` : "";
+    return `<div class="hours" data-field="practice.hours">${hrs}${note}<div class="err" data-err="practice.hours"></div></div>`;
+  }
   const editBanner = () => S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Continuant Healthcare Solutions team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
   const views = {
     0() {
@@ -367,15 +386,6 @@
       const locs = get("locations") || [];
       while (locs.length < n) locs.push({});
       set("locations", locs);
-      const days = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
-      const hrs = days.map(([d, name]) => {
-        const h = get(`practice.hours.${d}`) || {};
-        return `<div class="hrow" data-field="practice.hours.${d}"><span>${name}</span>
-          <input type="time" aria-label="${name} opens" data-path="practice.hours.${d}.open" value="${esc(h.open || "")}" ${h.closed ? "disabled" : ""}>
-          <input type="time" aria-label="${name} closes" data-path="practice.hours.${d}.close" value="${esc(h.close || "")}" ${h.closed ? "disabled" : ""}>
-          <label class="inline"><input type="checkbox" data-closed="${d}" ${h.closed ? "checked" : ""}> Closed</label>
-          <div class="err" data-err="practice.hours.${d}"></div></div>`;
-      }).join("");
       const cards = locs.slice(0, n).map((l, i) => {
         const p = `locations.${i}`;
         return `<div class="addr"><h3>${i ? `Location ${i + 1}` : "Primary practice location"}</h3>
@@ -400,7 +410,7 @@
         ${sec("Locations")}
         ${cards}
         ${cnt === "5+" ? uploadBox("address_file", "List of all locations", "Address, county and phone for each. The first four can be entered above.") : ""}
-        ${sec("Office hours")}<div class="hours" data-field="practice.hours">${hrs}<div class="err" data-err="practice.hours"></div></div>
+        ${sec("Office hours")}${hoursTable()}
         ${n > 1 ? chips("practice.hours_same_all", "Same hours at every location?", YN, { small: true }) : ""}
         ${n > 1 && get("practice.hours_same_all") === "N" ? text("practice.hours_notes", "Hours at the other locations", { area: true, max: 1000 }) : ""}
         ${get("practice.mailing_same") === "N" || get("practice.remit_mode") === "other" ? sec("Mailing & payment addresses") : ""}
@@ -706,13 +716,6 @@
     },
     4() {
       const n = locN(), locs = ensureList("locations", n, () => ({}));
-      const days = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
-      const hrs = days.map(([d, name]) => { const h = get(`practice.hours.${d}`) || {};
-        return `<div class="hrow" data-field="practice.hours.${d}"><span>${name}</span>
-          <input type="time" aria-label="${name} opens" data-path="practice.hours.${d}.open" value="${esc(h.open || "")}" ${h.closed ? "disabled" : ""}>
-          <input type="time" aria-label="${name} closes" data-path="practice.hours.${d}.close" value="${esc(h.close || "")}" ${h.closed ? "disabled" : ""}>
-          <label class="inline"><input type="checkbox" data-closed="${d}" ${h.closed ? "checked" : ""}> Closed</label>
-          <div class="err" data-err="practice.hours.${d}"></div></div>`; }).join("");
       const cards = locs.slice(0, n).map((l, i) => { const p = `locations.${i}`;
         return `<div class="addr"><h3>${esc([l.street1, l.city].filter(Boolean).join(", ") || (i ? `Location ${i + 1}` : "Primary practice location"))}</h3>
           <div class="row-3">${text(p + ".landlord", "Landlord / property owner", { required: false })}${date(p + ".lease_start", "Lease start")}${date(p + ".lease_end", "Lease end", { required: false })}</div>
@@ -720,7 +723,7 @@
       return `${editBanner()}${eb(4)}<h1>Hours & proof of location</h1>
         ${note("Addresses are in <b>Locations &amp; addresses</b>. Here we just need proof of each location and your hours.")}
         ${n ? cards : `<p class="muted">Add your locations in Locations &amp; addresses first.</p>`}
-        ${sec("Office hours")}<div class="hours" data-field="practice.hours">${hrs}<div class="err" data-err="practice.hours"></div></div>
+        ${sec("Office hours")}${hoursTable()}
         ${n > 1 ? chips("practice.hours_same_all", "Same hours at every location?", YN, { small: true }) : ""}
         ${n > 1 && get("practice.hours_same_all") === "N" ? text("practice.hours_notes", "Hours at the other locations", { area: true, max: 1000 }) : ""}
         ${yn("practice.patient_limits", "Do you limit which patients you see (for example ages 18+, or new patients by referral only)?", "Describe the patient limitations")}`;
@@ -1097,6 +1100,22 @@
   });
   document.addEventListener("click", async (ev) => {
     const t = ev.target.closest("button"); if (!t) return;
+    if (t.dataset.copyWeekdays) {
+      const hours = get("practice.hours") || {};
+      const result = window.CopyWeekdays.copyWeekdays(hours, t.dataset.copyWeekdays);
+      if (!result.ok) { toast("Enter this day's hours first, or mark it closed."); return; }
+      hoursUndo = { prev: result.prev };
+      set("practice.hours", result.hours);
+      dirty = true; await saveNow(); render(true); return;
+    }
+    if (t.dataset.undoWeekdays) {
+      if (hoursUndo && hoursUndo.prev) {
+        set("practice.hours", window.CopyWeekdays.applyUndo(get("practice.hours") || {}, hoursUndo.prev));
+        hoursUndo = null;
+        dirty = true; await saveNow(); render(true);
+      }
+      return;
+    }
     if (t.dataset.sameOwner) {
       if (t.disabled) return;
       const role = t.dataset.sameOwner;

@@ -58,7 +58,7 @@ table.tasks select{min-width:118px}table.tasks input{min-width:90px}
 .lock{font-size:12px}
 .addr h4{font-size:14px;margin:18px 0 8px;color:var(--navy)}
 .hours{border:1px solid var(--line);border-radius:14px;padding:8px 12px;background:#fcfdfe}
-.hrow{display:grid;grid-template-columns:110px 1fr 1fr auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.hrow{display:grid;grid-template-columns:110px 1fr 1fr auto auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
 .hrow:last-of-type{border-bottom:0}
 .hrow .err{grid-column:1/-1}
 .hrow.has-err input{border-color:#d92d20}
@@ -85,7 +85,10 @@ label.inline{display:inline-flex;gap:8px;align-items:center;font-weight:500}
 .notes-log li{margin:4px 0}
 .chg-old{color:#912018;text-decoration:line-through}.chg-new{color:#1a7f4b}
 .scope-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-@media (max-width:640px){.row-2,.row-lic,.scope-grid{grid-template-columns:1fr}.hrow{grid-template-columns:1fr 1fr}.hrow span{grid-column:1/-1}}
+@media (max-width:640px){.row-2,.row-lic,.scope-grid{grid-template-columns:1fr}.hrow{grid-template-columns:1fr 1fr}.hrow span,.hrow .copy-weekdays{grid-column:1/-1}.hrow .copy-weekdays{justify-self:start;padding:8px 0}}
+.hrow .copy-weekdays{justify-self:end;padding:6px 2px;font-size:13px;white-space:nowrap}
+.hours-copied{margin:8px 0 2px;padding:8px 10px;background:var(--teal-2);border-radius:10px;color:var(--navy);font-size:14px}
+
 .callout.clar{background:#fffdf5;border-color:#f0e2b8;color:#4a3b10}.callout.clar .field{margin:12px 0 0}.callout.clar textarea{min-height:64px;font-size:15px}
 
 
