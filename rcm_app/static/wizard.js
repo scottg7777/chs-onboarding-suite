@@ -154,7 +154,7 @@
         ${chips("group.bills_facility_charges", "Do you bill facility charges?", YNU, { small: true })}
         ${chips("group.billing_npi_mode", "Do you bill charges under the group NPI, individual NPIs, or both?", [["group", "Group NPI"], ["individual", "Individual NPI"], ["both", "Both"]], { small: true })}
         <div class="sec-title">Your practice</div>
-        <div class="row-npi">${text("group.type2_npi", "Practice Type 2 (group) NPI", { inputmode: "numeric", max: 12, ph: "10 digits", hint: "Click Look up &amp; fill: we'll fill your legal name, specialty and primary address from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="group.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("group.type2_npi")}"></div>
+        <div class="row-npi">${text("group.type2_npi", "Practice Type 2 (group) NPI", { inputmode: "numeric", max: 12, ph: "10 digits", hint: "Click Look up &amp; fill: we'll fill your legal name, specialty and primary address from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="group.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("group.type2_npi")}"></div>${groupReviewBox()}
         <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>
         ${text("group.legal_name", "Practice legal business name", { ac: "organization" })}
         ${text("group.specialty", "Specialty of the group", { list: "dl-spec" })}
@@ -211,13 +211,14 @@
             <div class="prow-npi">${cell(`providers.list.${i}.npi`, "Provider NPI", "10 digits", "numeric")}<button class="btn-link" type="button" data-npi="providers.list.${i}.npi" data-prov="${i}" title="Look up in the NPI Registry">Look up</button></div>
             ${cell(`providers.list.${i}.ptan`, "Provider PTAN", "PTAN or N/A")}
             <button class="btn-link" type="button" data-delrow="${i}" ${rows.length < 2 ? "disabled" : ""} aria-label="Remove provider ${i + 1}">✕</button></div>
-            <div class="npi-out" id="npi-${fid(`providers.list.${i}.npi`)}"></div>
+            <div class="npi-out" id="npi-${fid(`providers.list.${i}.npi`)}"></div>${provReviewBox(i)}
             ${r.npi ? "" : `<button class="btn-link" type="button" data-npifind="${i}">Don't know the NPI? Search by name</button><div id="npifind-${i}"></div>`}`).join("")}
         <div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="addprov" ${rows.length >= 10 ? "disabled" : ""}>+ Add provider</button></div>
         <p class="hint">No individual Medicare PTAN yet? Type N/A.</p>`;
     },
     8() {
       const n = { "1": 1, "2": 2, "3": 3, "4+": 3 }[get("group.location_count")] || 1;
+      syncPrimaryFromNpi();
       return `${eb(8)}<h1>Locations, tax ID &amp; documents</h1>
         <p class="lead">Last section! Have your TIN, W-9 and IRS EIN letter handy.</p>
         ${chips("group.location_count", "How many locations do you have?", [["1", "1"], ["2", "2"], ["3", "3"], ["4+", "4+"]], { small: true })}
@@ -276,7 +277,7 @@
     return `<div class="field tight" data-field="${esc(path)}"><input aria-label="${esc(label)}" id="${fid(path)}" data-path="${esc(path)}" type="text" value="${esc(v)}" placeholder="${esc(ph)}" ${im ? `inputmode="${im}"` : ""} maxlength="120" autocomplete="off"><div class="err" data-err="${esc(path)}"></div></div>`;
   }
   /* Mirrors rcm_app/validation.py STEP_OF_PREFIX (first match wins). */
-  const PREFIX = [["group.location_count", 8], ["group.tin", 8], ["group.medicare_group_ptan", 8], ["locations.", 8], ["uploads.address_file", 8], ["uploads.w9", 8], ["uploads.ein_letter", 8],
+  const PREFIX = [["npi_review.group", 1], ["npi_review.providers", 2], ["group.location_count", 8], ["group.tin", 8], ["group.medicare_group_ptan", 8], ["locations.", 8], ["uploads.address_file", 8], ["uploads.w9", 8], ["uploads.ein_letter", 8],
     ["group.", 1], ["contacts.", 1], ["providers.", 2], ["uploads.provider_roster", 2], ["payers.", 3], ["systems.", 4], ["billing.", 5]];
   const stepOf = (p) => (PREFIX.find(([pre]) => p.startsWith(pre)) || [0, 0])[1];
   const fmtDate = KUI.fmtDate;
@@ -284,7 +285,62 @@
   // ----------------------------------------------------------------- lookups (shared ZIP / address check; NPI here)
   const LCTX = { api: (m, p, b) => api(m, p, b), get: (p) => get(p), set: (p, v) => set(p, v), save: async () => { dirty = true; await saveNow(); },
     render: (k) => render(k), toast: (m) => toast(m), fid: (p) => fid(p), countyPath: (base) => (/^locations\.\d+$/.test(base) ? `${base}.county` : null) };
+  let npiLocPendingSave = false;
+  function syncPrimaryFromNpi() {
+    if (KUI.syncPrimaryLocationFromNpiReview(LCTX, { practiceName: get("group.legal_name") || "", npi: get("group.npi") || "", countPath: "group.location_count" })) npiLocPendingSave = true;
+  }
+  async function maybeFillPrimaryCounty() {
+    if (!(await KUI.fillCountyFromZip(LCTX, "locations.0"))) return;
+    dirty = true; await saveNow();
+    const el = document.getElementById(fid("locations.0.county"));
+    const v = get("locations.0.county") || "";
+    if (el) el.value = v;
+  }
   const cap = (w) => (/^(LLC|PLLC|PC|PA|INC|LLP|MD|DO|NP|PT)$/i.test(w) ? w.toUpperCase() : w.charAt(0) + w.slice(1).toLowerCase());
+  const groupReviewOpts = () => ({ key: "group", kind: "group", reviewPath: "npi_review.group", currentNpi: get("group.type2_npi"), states: L.states || [],
+    mirrors: { name: "group.legal_name", street1: "locations.0.street1", street2: "locations.0.street2", city: "locations.0.city", state: "locations.0.state", zip: "locations.0.zip" } });
+  const provReviewOpts = (i) => ({ key: "p" + i, kind: "provider", reviewPath: `npi_review.providers.${i}`, currentNpi: get(`providers.list.${i}.npi`),
+    mirrors: { name: `providers.list.${i}.name` } });
+  const groupReviewBox = () => KUI.npiReviewPanel(get("npi_review.group"), groupReviewOpts());
+  const provReviewBox = (i) => KUI.npiReviewPanel((get("npi_review.providers") || [])[i], provReviewOpts(i));
+  async function npiConfirm(key, val) {
+    const group = key === "group";
+    const i = group ? null : +String(key).replace(/^p/, "");
+    const path = group ? "npi_review.group" : `npi_review.providers.${i}`;
+    const r = { ...(get(path) || {}) };
+    r.correct = val;
+    if (val === "N") {
+      const ent = { ...(r.entered || {}) };
+      if (group) {
+        const l0 = (get("locations") || [])[0] || {};
+        if (!ent.name) ent.name = get("group.legal_name") || "";
+        if (!ent.street1) { ent.street1 = l0.street1 || ""; ent.street2 = l0.street2 || ""; ent.city = l0.city || ""; ent.state = l0.state || ""; ent.zip = l0.zip || ""; }
+      } else {
+        if (!ent.name) ent.name = get(`providers.list.${i}.name`) || "";
+      }
+      r.entered = ent;
+    }
+    set(path, r);
+    if (val === "Y") {
+      const f = r.found || {};
+      if (group) {
+        const name = KUI.titleOrgName(f.name || "");
+        if (name) set("group.legal_name", name);
+        if (f.taxonomy_desc) set("group.specialty", f.taxonomy_desc);
+        KUI.applyNpiPracticeAddress(LCTX, f, { npi: r.npi, countPath: "group.location_count", addressLabel: "primary address", nameIfBlank: name });
+      } else {
+        const nm = `${f.first || ""} ${f.last || ""}`.replace(/\b\w+/g, cap) + (f.credential ? `, ${f.credential}` : "");
+        if (nm.trim()) set(`providers.list.${i}.name`, nm.trim());
+      }
+    }
+    if (val === "N" && group) syncPrimaryFromNpi();
+    dirty = true; await saveNow(); render(true);
+    toast(val === "Y" ? "Thanks — we filled the form from the NPI Registry." : "Please enter the correct information below.");
+    if (group) {
+      await maybeFillPrimaryCounty();
+      if (val === "Y") await KUI.checkFilledAddress(LCTX, "locations.0");
+    }
+  }
   async function npiLookup(btn) {
     const path = btn.dataset.npi, npi = (get(path) || "").replace(/\D/g, "");
     const out = document.getElementById("npi-" + fid(path));
@@ -294,25 +350,16 @@
       const d = await api("GET", `/npi/${npi}`);
       if (d.result !== "found") { if (out) out.textContent = d.result === "not_found" ? "Not found in the NPI Registry. Please double-check the number." : "Registry lookup unavailable right now."; return; }
       if (btn.dataset.prov !== undefined) {
-        const p = `providers.list.${btn.dataset.prov}`;
+        const i = +btn.dataset.prov;
         if (d.enumeration_type !== "NPI-1") { if (out) out.textContent = "That's an organization (Type 2) NPI. Enter the provider's individual NPI."; return; }
-        const nm = `${d.first} ${d.last}`.replace(/\b\w+/g, cap) + (d.credential ? `, ${d.credential}` : "");
-        if (!get(p + ".name")) set(p + ".name", nm);
-        dirty = true; await saveNow(); render(true);
-        const o2 = document.getElementById("npi-" + fid(path)); if (o2) o2.textContent = `✓ NPI Registry: ${d.name} · ${d.taxonomy_desc || d.taxonomy}`;
+        const list = get("npi_review.providers") || []; list[i] = { npi, found: KUI.snapshotNpiFound(d), correct: "", note: "", entered: {} };
+        set("npi_review.providers", list); dirty = true; await saveNow(); render(true);
+        toast(`Found ${d.name}. Please confirm whether this information is correct.`);
       } else {
         if (d.enumeration_type !== "NPI-2") { if (out) out.textContent = `NPI Registry: ${d.name} is an individual NPI. Please enter the group (organization, Type 2) NPI.`; return; }
-        const filled = [];
-        const fill = (q, v, label) => { if (v && !get(q)) { set(q, v); if (label && !filled.includes(label)) filled.push(label); } };
-        fill("group.legal_name", d.organization_name ? d.organization_name.replace(/\b\w+/g, cap) : "", "legal name");
-        fill("group.specialty", d.taxonomy_desc, "specialty");
-        const loc = d.location || {};
-        KUI.applyNpiPracticeAddress(LCTX, loc, { npi, countPath: "group.location_count", addressLabel: "primary address" }).forEach((x) => { if (!filled.includes(x)) filled.push(x); });
+        set("npi_review.group", { npi, found: KUI.snapshotNpiFound(d), correct: "", note: "", entered: {} });
         dirty = true; await saveNow(); render(true);
-        const o2 = document.getElementById("npi-" + fid(path));
-        if (o2) o2.textContent = `✓ NPI Registry: ${d.name} · ${d.taxonomy}${filled.length ? ` · filled ${filled.join(", ")}` : ""}`;
-        if (filled.length) toast(`Found ${d.name}. Filled ${filled.join(", ")}.`);
-        await KUI.checkFilledAddress(LCTX, "locations.0");
+        toast(`Found ${d.name}. Please confirm whether this information is correct.`);
       }
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   }
@@ -348,6 +395,8 @@
   function render(keepScroll) {
     const y = window.scrollY;
     $("#card").innerHTML = views[step]();
+    if (npiLocPendingSave) { npiLocPendingSave = false; dirty = true; saveNow(); }
+    if (step === 8) maybeFillPrimaryCounty();
     $("#card").className = "card";
     $("#step-name").textContent = STEPS[step];
     $("#step-count").textContent = isSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
@@ -398,12 +447,13 @@
 
   document.addEventListener("input", (ev) => {
     const el = ev.target;
-    if (el.dataset.path) { set(el.dataset.path, el.value); queueSave(); if (/^locations\.\d+\.zip$/.test(el.dataset.path)) KUI.zipAutofill(LCTX, el.dataset.path, el.value); }
+    if (el.dataset.path) { set(el.dataset.path, el.value); if (el.dataset.npiMirror) set(el.dataset.npiMirror, el.value); queueSave(); if (/^locations\.\d+\.zip$/.test(el.dataset.path)) KUI.zipAutofill(LCTX, el.dataset.path, el.value); }
     else if (el.dataset.tin) { pendingTin = el.value; queueSave(); }
     else if (el.dataset.recapnote) { recapNote = el.value; clearTimeout(recapTimer); recapTimer = setTimeout(() => saveRecap("N", recapNote), 900); }
   });
   document.addEventListener("change", async (ev) => {
     const el = ev.target;
+    if (el.dataset.path && el.tagName === "SELECT") { set(el.dataset.path, el.value); if (el.dataset.npiMirror) set(el.dataset.npiMirror, el.value); queueSave(); return; }
     if (el.dataset.upload) {
       const f = el.files[0]; if (!f) return;
       if (f.size > (L.max_upload_mb || 10) * 1048576) return toast("That file is larger than 10 MB.");
@@ -439,6 +489,7 @@
     if (t.dataset.npifind) return npiFind(t);
     if (t.dataset.npigo) return npiGo(t);
     if (t.dataset.npipick) return npiPick(t);
+    if (t.dataset.npicorrect) return npiConfirm(t.dataset.npicorrect, t.dataset.val);
     if (t.dataset.npi) return npiLookup(t);
     if (t.dataset.goto) return go(+t.dataset.goto);
     if (t.dataset.delrow) { const rows = get("providers.list"); rows.splice(+t.dataset.delrow, 1); dirty = true; await saveNow(); render(true); return; }

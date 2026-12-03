@@ -314,8 +314,25 @@
   const LCTX = { api: (m, p, b) => api(m, p, b), get: (p) => get(p), set: (p, v) => set(p, v), save: async () => { dirty = true; await saveNow(); },
     render: (k) => render(k), toast: (m) => toast(m), fid: (p) => fid(p), countyPath: (base) => (/^locations\.\d+$/.test(base) ? `${base}.county` : null) };
   const zipAutofill = (path, value) => KUI.zipAutofill(LCTX, path, value);
+  let npiLocPendingSave = false;
+  function syncPrimaryFromNpi() {
+    if (KUI.syncPrimaryLocationFromNpiReview(LCTX, { practiceName: get("business.legal_name") || "", countPath: "practice.location_count" })) npiLocPendingSave = true;
+  }
+  async function maybeFillPrimaryCounty() {
+    if (!(await KUI.fillCountyFromZip(LCTX, "locations.0"))) return;
+    dirty = true; await saveNow();
+    const el = document.getElementById(fid("locations.0.county"));
+    const v = get("locations.0.county") || "";
+    if (el) el.value = v;
+  }
   const verifyAddress = (btn) => KUI.verifyAddress(LCTX, btn);
   const useAddress = () => KUI.useAddress(LCTX);
+  const groupReviewOpts = () => ({ key: "group", kind: "group", reviewPath: "npi_review.group", currentNpi: get("business.type2_npi"), states: L.states || [],
+    mirrors: { name: "business.legal_name", street1: "locations.0.street1", street2: "locations.0.street2", city: "locations.0.city", state: "locations.0.state", zip: "locations.0.zip", phone: "practice.phone" } });
+  const provReviewOpts = (i) => ({ key: "p" + i, kind: "provider", reviewPath: `npi_review.providers.${i}`, currentNpi: get(`providers.list.${i}.npi`), states: L.states || [],
+    mirrors: { first: `providers.list.${i}.first`, last: `providers.list.${i}.last` } });
+  const groupReviewBox = () => KUI.npiReviewPanel(get("npi_review.group"), groupReviewOpts());
+  const provReviewBox = (i) => KUI.npiReviewPanel((get("npi_review.providers") || [])[i], provReviewOpts(i));
   async function npiFind(btn) {
     const which = btn.dataset.npifind, box = document.getElementById("npifind-" + which);
     if (!box) return;
@@ -367,7 +384,8 @@
   const editBanner = () => {
     const editing = S.status === "editing" ? `<div class="callout editing">✏️ You're updating a form you already submitted. Every change is recorded for your Continuant Healthcare Solutions team. Click <b>Resubmit</b> on the last page when you're done.</div>` : "";
     const m = S.milestone || {};
-    const ms = (IM && m.customer_confirmed_at) ? `<div class="callout ok milestone-banner" id="milestone-ok"><b>You're officially onboarded.</b> Finish the rest anytime — your answers save automatically, and you can use <b>Save &amp; finish later</b> whenever you like.</div>` : "";
+    const projectWord = credSold() ? "your credentialing project" : "your project";
+    const ms = (IM && m.customer_confirmed_at) ? `<div class="callout ok milestone-banner" id="milestone-ok"><b>Your project has been created.</b> Please continue to complete the required data as soon as possible. The sooner we get the required data, the sooner we can fully complete ${projectWord}.</div>` : "";
     return editing + ms;
   };
   const views = {
@@ -394,7 +412,7 @@
         ${chips("situation.kind", "Which best describes your practice?", opt("situation.kind"))}
         ${get("situation.kind") === "other" ? text("situation.other", "Tell us a bit more", { area: true, max: 1000 }) : ""}
         ${chips("business.npi_status", "Does your group already have its own (Type 2) NPI?", [["have", "Yes"], ["need", "No, we need one"]], { small: true })}
-        ${get("business.npi_status") === "have" ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>
+        ${get("business.npi_status") === "have" ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>${groupReviewBox()}
           <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>` : ""}
         ${sec("Who should we contact?")}
         ${text("contact.name", "Your name", { ac: "name" })}
@@ -451,7 +469,8 @@
       const locs = get("locations") || [];
       while (locs.length < n) locs.push({});
       set("locations", locs);
-      const cards = locs.slice(0, n).map((l, i) => {
+      syncPrimaryFromNpi();
+      const cards = (get("locations") || locs).slice(0, n).map((l, i) => {
         const p = `locations.${i}`;
         return `<div class="addr"><h3>${i ? `Location ${i + 1}` : "Primary practice location"}</h3>
           <div class="row-3">${zipField(p + ".zip")}${text(p + ".city", "City")}${stateSel(p + ".state")}</div>
@@ -511,7 +530,7 @@
             ${stateSel(`${p}.licenses.${j}.state`, "License state")}${text(`${p}.licenses.${j}.number`, "License number")}${text(`${p}.licenses.${j}.type`, "Type", { required: false })}${date(`${p}.licenses.${j}.exp`, "Expires")}
             ${j ? `<button class="btn-link" type="button" data-dellic="${i}:${j}">Remove</button>` : ""}</div>`).join("");
         return `<div class="addr prov"><div class="prov-head"><h3>Provider ${i + 1}${r.first || r.last ? ": " + esc(`${r.first || ""} ${r.last || ""}`) : ""}</h3><button class="btn-link" type="button" data-delprov="${i}">Remove provider</button></div>
-          <div class="row-npi">${text(p + ".npi", "Individual NPI (Type 1)", { inputmode: "numeric", max: 10, hint: "Click Look up &amp; fill: name, credentials, specialty, taxonomy and license come from the NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="${p}.npi" data-prov="${i}">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid(p + ".npi")}"></div>
+          <div class="row-npi">${text(p + ".npi", "Individual NPI (Type 1)", { inputmode: "numeric", max: 10, hint: "Click Look up &amp; fill: name, credentials, specialty, taxonomy and license come from the NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="${p}.npi" data-prov="${i}">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid(p + ".npi")}"></div>${provReviewBox(i)}
           ${r.npi ? "" : `<button class="btn-link" type="button" data-npifind="${i}">Don't know the NPI? Search by name</button><div id="npifind-${i}"></div>`}
           <div class="row-3">${text(p + ".first", "First name")}${text(p + ".last", "Last name")}${select(p + ".credentials", "Degree / credentials", creds)}</div>
           <div class="row-2">${text(p + ".specialty", "Specialty", { list: "dl-spec" })}${text(p + ".taxonomy", "Taxonomy code", { required: false, hint: "Filled from NPPES when you look up the NPI." })}</div>
@@ -602,7 +621,7 @@
       const own = (A.owners?.list || []).slice(0, +A.owners?.count || 0);
       const lab = (v) => (L.labels || {})[v] || v || "—";
       const rows = {
-        1: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""} · ${A.contact?.phone || ""}`], ["Situation", lab(si.kind)], ["Medicare / Medicaid", `${lab(si.medicare)} / ${lab(si.medicaid)}`], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)]],
+        1: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""} · ${A.contact?.phone || ""}`], ["Situation", lab(si.kind)], ["Medicare / Medicaid", `${lab(si.medicare)} / ${lab(si.medicaid)}`], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)], ["NPI Registry", KUI.formatNpiReviewSummary(get("npi_review.group"))]],
         2: [["Legal name", b.legal_name], ["TIN / EIN", m["business.tin"] || (si.ein_registered === "N" ? "Not yet registered" : "—")], ["Entity", lab(b.entity_type)], ["DBA", b.dba_yn === "Y" ? b.dba_name : lab(b.dba_yn)], ["Target Date for Practice to Start", fmtDate(b.opening_date)]],
         3: own.map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}% · SSN ${m[`owners.${o.uid}.ssn`] || "—"} · DOB ${m[`owners.${o.uid}.dob`] || "—"}`]),
         4: [["Locations", pr.location_count], ...(A.locations || []).slice(0, { "1": 1, "2": 2, "3": 3, "4": 4, "5+": 4 }[pr.location_count] || 0).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
@@ -667,6 +686,7 @@
     },
     10() {
       ensureList("locations", 1, () => ({ street1: "", street2: "", city: "", state: "", zip: "", county: "" }));
+      syncPrimaryFromNpi();
       const ein = get("situation.ein_registered") === "Y";
       const haveNpi = get("business.npi_status") === "have";
       return `${editBanner()}${eb(10)}<h1>Identity basics</h1>
@@ -682,7 +702,7 @@
         ${chips("situation.ein_registered", "Is the business already registered with the IRS (do you have an EIN / TIN)?", YN, { small: true })}
         ${ein ? secure("business.tin", "TIN / EIN", "business.tin", { inputmode: "numeric", ph: "12-3456789", max: 12 }) : ""}
         ${chips("business.npi_status", "Does your group already have its own (Type 2) NPI?", [["have", "Yes"], ["need", "No, we need one"]], { small: true })}
-        ${haveNpi ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>
+        ${haveNpi ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>${groupReviewBox()}
           <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>` : ""}
         ${sec("Primary clinic address")}
         ${addressBlock("locations.0", "Primary practice location")}`;
@@ -709,7 +729,7 @@
         ${get("business.dba_yn") === "Y" ? text("business.dba_name", "DBA name") + uploadBox("dba_proof", "Proof of DBA", "Assumed-name certificate or state filing.") : ""}
         ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}
         ${chips("business.npi_status", "Does your group already have its own (Type 2) NPI?", [["have", "Yes"], ["need", "No, we need one"]], { small: true })}
-        ${get("business.npi_status") === "have" ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>
+        ${get("business.npi_status") === "have" ? `<div class="row-npi">${text("business.type2_npi", "Group NPI (Type 2)", { inputmode: "numeric", max: 10, hint: "We'll fill in your practice name, address and phone from the national NPI Registry." })}<button class="btn btn-ghost btn-small" type="button" data-npi="business.type2_npi">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid("business.type2_npi")}"></div>${groupReviewBox()}
           <button class="btn-link" type="button" data-npifind="group">Don't know it? Search the NPI Registry</button><div id="npifind-group"></div>` : ""}
         <datalist id="dl-spec">${(L.specialties || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
     },
@@ -747,7 +767,8 @@
     13() {
       const cnt = get("practice.location_count") || "", n = locN();
       const locs = ensureList("locations", n, () => ({}));
-      const cards = locs.slice(0, n).map((l, i) => { const p = `locations.${i}`;
+      syncPrimaryFromNpi();
+      const cards = (get("locations") || locs).slice(0, n).map((l, i) => { const p = `locations.${i}`;
         return `<div class="addr"><h3>${i ? `Location ${i + 1}` : "Primary practice location"}</h3>
           <div class="row-3">${zipField(p + ".zip")}${text(p + ".city", "City")}${stateSel(p + ".state")}</div>
           ${text(p + ".street1", "Street address (no PO boxes)")}${text(p + ".street2", "Suite / unit", { required: false })}
@@ -837,7 +858,7 @@
       const over = String(get("rcm.providers.over_10")) === "true";
       const cards = rows.map((r, i) => { const p = `providers.list.${i}`; if (!r.uid) r.uid = uid();
         return `<div class="addr prov"><div class="prov-head"><h3>Provider ${i + 1}${r.first || r.last ? ": " + esc(`${r.first || ""} ${r.last || ""}`) : ""}</h3><button class="btn-link" type="button" data-delprov="${i}">Remove provider</button></div>
-          <div class="row-npi">${text(p + ".npi", "Individual NPI (Type 1)", { inputmode: "numeric", max: 10 })}<button class="btn btn-ghost btn-small" type="button" data-npi="${p}.npi" data-prov="${i}">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid(p + ".npi")}"></div>
+          <div class="row-npi">${text(p + ".npi", "Individual NPI (Type 1)", { inputmode: "numeric", max: 10 })}<button class="btn btn-ghost btn-small" type="button" data-npi="${p}.npi" data-prov="${i}">Look up &amp; fill</button></div><div class="npi-out" id="npi-${fid(p + ".npi")}"></div>${provReviewBox(i)}
           <div class="row-3">${text(p + ".first", "First name")}${text(p + ".last", "Last name")}${text(p + ".medicare_ptan", "Medicare PTAN", { max: 15, hint: "Enter N/A if none." })}</div></div>`; }).join("");
       return `${editBanner()}${eb(6)}<h1>Providers</h1>
         ${note("List each provider we'll bill for: name, individual NPI and Medicare PTAN.")}
@@ -890,7 +911,7 @@
       const m = S.masks || {}, b = A.business || {}, pr = A.practice || {}, lab = (v) => (L.labels || {})[v] || v || "—";
       const rows = {
         2: [["Target Date for Practice to Start", fmtDate(b.opening_date)]],
-        11: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""}`], ["Legal name", b.legal_name], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)]],
+        11: [["Contact", `${A.contact?.name || ""} · ${A.contact?.email || ""}`], ["Legal name", b.legal_name], ["Group NPI", b.npi_status === "have" ? b.type2_npi : lab(b.npi_status)], ["NPI Registry", KUI.formatNpiReviewSummary(get("npi_review.group"))]],
         5: [["Bank", `${(A.banking || {}).bank_name || ""} · ${(A.banking || {}).account_name || ""}`], ["Routing / account", `${m["banking.routing"] || "—"} / ${m["banking.account"] || "—"}`]],
         12: (A.owners?.list || []).slice(0, ownN()).map((o, i) => [`Owner ${i + 1}`, `${o.name || ""} · ${o.pct || "?"}% · SSN ${m[`owners.${o.uid}.ssn`] || "—"} · DOB ${m[`owners.${o.uid}.dob`] || "—"}`]),
 
@@ -926,7 +947,7 @@
         ${paySection()}`;
     },
   };
-  const PREFIX = [["contact.", 1], ["situation.", 1], ["business.npi_status", 1], ["business.type2_npi", 1], ["business.", 2], ["uploads.ein_letter", 2], ["uploads.dba_proof", 2], ["uploads.business_license", 2], ["uploads.w9", 2],
+  const PREFIX = [["contact.", 1], ["situation.", 1], ["business.npi_status", 1], ["business.type2_npi", 1], ["npi_review.group", 1], ["npi_review.providers", 6], ["business.", 2], ["uploads.ein_letter", 2], ["uploads.dba_proof", 2], ["uploads.business_license", 2], ["uploads.w9", 2],
     ["owners.", 3], ["signer.", 3], ["office_manager.", 3], ["practice.", 4], ["locations.", 4], ["uploads.lease", 4], ["uploads.address_file", 4],
     ["coverage.", 5], ["banking.", 5], ["uploads.clia_cert", 5], ["uploads.gl_coi", 5], ["uploads.wc_coi", 5], ["uploads.eft_doc", 5],
     ["providers.", 6], ["uploads.provider_", 6], ["payers.", 7]];
@@ -972,6 +993,8 @@
     applyMustMatchPrefill();
     $("#card").innerHTML = ((IM && IV[step]) || views[step])();
     if (mustMatchPendingSave) { mustMatchPendingSave = false; saveNow(); }
+    if (npiLocPendingSave) { npiLocPendingSave = false; dirty = true; saveNow(); }
+    if (step === 4 || step === 10 || step === 13) maybeFillPrimaryCounty();
     if (IM && step === 15) baaAfterRender();
     $("#step-name").textContent = STEPS[step];
     $("#step-count").textContent = inSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
@@ -1039,6 +1062,56 @@
   }
   function toast(msg) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 3600); }
 
+
+  async function npiConfirm(key, val) {
+    const group = key === "group";
+    const i = group ? null : +String(key).replace(/^p/, "");
+    const path = group ? "npi_review.group" : `npi_review.providers.${i}`;
+    const r = { ...(get(path) || {}) };
+    r.correct = val;
+    if (val === "N") {
+      const ent = { ...(r.entered || {}) };
+      if (group) {
+        const l0 = (get("locations") || [])[0] || {};
+        if (!ent.name) ent.name = get("business.legal_name") || "";
+        if (!ent.street1) { ent.street1 = l0.street1 || ""; ent.street2 = l0.street2 || ""; ent.city = l0.city || ""; ent.state = l0.state || ""; ent.zip = l0.zip || ""; }
+        if (!ent.phone) ent.phone = get("practice.phone") || "";
+      } else {
+        const p = get(`providers.list.${i}`) || {};
+        if (!ent.first) ent.first = p.first || "";
+        if (!ent.last) ent.last = p.last || "";
+        if (!ent.name) ent.name = [p.first, p.last].filter(Boolean).join(" ");
+      }
+      r.entered = ent;
+    }
+    set(path, r);
+    if (val === "Y") {
+      const f = r.found || {};
+      if (group) {
+        const name = KUI.titleOrgName(f.name || "");
+        if (name) set("business.legal_name", name);
+        if (f.taxonomy_desc) set("business.specialty", f.taxonomy_desc);
+        KUI.applyNpiPracticeAddress(LCTX, f, { phonePath: "practice.phone", faxPath: "practice.fax", countPath: "practice.location_count", addressLabel: "practice address", nameIfBlank: name });
+      } else {
+        const p = `providers.list.${i}`;
+        if (f.first) set(p + ".first", f.first.charAt(0) + f.first.slice(1).toLowerCase());
+        if (f.last) set(p + ".last", f.last.charAt(0) + f.last.slice(1).toLowerCase());
+        if (f.credential && (L.credentials || []).includes(f.credential)) set(p + ".credentials", f.credential);
+        if (f.taxonomy_code) set(p + ".taxonomy", f.taxonomy_code);
+        if (f.taxonomy_desc) set(p + ".specialty", f.taxonomy_desc);
+        const lic = get(p + ".licenses") || [];
+        if (f.license_state && f.license_number) set(p + ".licenses", [{ state: f.license_state, number: f.license_number, type: (lic[0] && lic[0].type) || "", exp: (lic[0] && lic[0].exp) || "" }, ...lic.slice(1)]);
+      }
+    }
+    if (val === "N" && group) syncPrimaryFromNpi();
+    dirty = true; await saveNow(); render(true);
+    toast(val === "Y" ? "Thanks — we filled the form from the NPI Registry." : "Please enter the correct information below.");
+    if (group) {
+      await maybeFillPrimaryCounty();
+      if (val === "Y") await KUI.checkFilledAddress(LCTX, "locations.0");
+    }
+  }
+
   async function npiLookup(btn) {
     const path = btn.dataset.npi, npi = (get(path) || "").replace(/\D/g, "");
     const out = document.getElementById("npi-" + fid(path));
@@ -1048,30 +1121,16 @@
       const d = await api("GET", `/npi/${npi}`);
       if (d.result !== "found") { if (out) out.textContent = d.result === "not_found" ? "Not found in the NPPES registry. Please double-check the number." : "Registry lookup unavailable right now."; return; }
       if (btn.dataset.prov !== undefined) {
-        const p = `providers.list.${btn.dataset.prov}`;
+        const i = +btn.dataset.prov, p = `providers.list.${i}`;
         if (d.enumeration_type !== "NPI-1") { if (out) out.textContent = "That's an organization (Type 2) NPI. Enter the provider's individual NPI."; return; }
-        if (!get(p + ".first")) set(p + ".first", d.first.charAt(0) + d.first.slice(1).toLowerCase());
-        if (!get(p + ".last")) set(p + ".last", d.last.charAt(0) + d.last.slice(1).toLowerCase());
-        if (!get(p + ".credentials") && (L.credentials || []).includes(d.credential)) set(p + ".credentials", d.credential);
-        if (!get(p + ".taxonomy")) set(p + ".taxonomy", d.taxonomy_code);
-        if (!get(p + ".specialty") && d.taxonomy_desc) set(p + ".specialty", d.taxonomy_desc);
-        const lic = get(p + ".licenses") || [];
-        if (d.license_state && d.license_number && !(lic[0] && (lic[0].state || lic[0].number))) set(p + ".licenses", [{ state: d.license_state, number: d.license_number, type: "", exp: "" }, ...lic.slice(1)]);
-        dirty = true; await saveNow(); render(true);
-        toast(`Found ${d.name}. Filled what was blank.`);
+        const list = get("npi_review.providers") || []; list[i] = { npi, found: KUI.snapshotNpiFound(d), correct: "", note: "", entered: {} };
+        set("npi_review.providers", list); dirty = true; await saveNow(); render(true);
+        toast(`Found ${d.name}. Please confirm whether this information is correct.`);
       } else {
         if (d.enumeration_type !== "NPI-2") { if (out) out.textContent = `NPPES: ${d.name} is an individual NPI. Please enter the group (organization, Type 2) NPI.`; return; }
-        const filled = [];
-        const fill = (path, v, label) => { if (v && !get(path)) { set(path, v); if (label && !filled.includes(label)) filled.push(label); } };
-        fill("business.legal_name", d.organization_name ? d.organization_name.replace(/\b\w+/g, (w) => /^(LLC|PLLC|PC|PA|INC|LLP|MD|DO)$/i.test(w) ? w.toUpperCase() : w.charAt(0) + w.slice(1).toLowerCase()) : "", "legal name");
-        fill("business.specialty", d.taxonomy_desc, "specialty");
-        const loc = d.location || {};
-        KUI.applyNpiPracticeAddress(LCTX, loc, { phonePath: "practice.phone", faxPath: "practice.fax", countPath: "practice.location_count", addressLabel: "practice address" }).forEach((x) => { if (!filled.includes(x)) filled.push(x); });
+        set("npi_review.group", { npi, found: KUI.snapshotNpiFound(d), correct: "", note: "", entered: {} });
         dirty = true; await saveNow(); render(true);
-        const o2 = document.getElementById("npi-" + fid(path));
-        if (o2) o2.textContent = `✓ NPI Registry: ${d.name} · ${d.taxonomy}${filled.length ? ` · filled ${filled.join(", ")}` : ""}`;
-        if (filled.length) toast(`Found ${d.name}. Filled ${filled.join(", ")}.`);
-        await KUI.checkFilledAddress(LCTX, "locations.0");
+        toast(`Found ${d.name}. Please confirm whether this information is correct.`);
       }
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   }
@@ -1172,7 +1231,7 @@
   }
   document.addEventListener("input", (ev) => {
     const el = ev.target;
-    if (el.dataset.path) { set(el.dataset.path, el.value); queueSave(); if (/\.(home_)?zip$/.test(el.dataset.path)) zipAutofill(el.dataset.path, el.value); }
+    if (el.dataset.path) { set(el.dataset.path, el.value); if (el.dataset.npiMirror) set(el.dataset.npiMirror, el.value); queueSave(); if (/\.(home_)?zip$/.test(el.dataset.path)) zipAutofill(el.dataset.path, el.value); }
     else if (el.dataset.recapnote) { recapNote = el.value; clearTimeout(recapTimer); recapTimer = setTimeout(() => saveRecap("N", recapNote), 900); }
     else if (el.dataset.sens) { if (el.value.trim()) SENS[el.dataset.sens] = el.value; else delete SENS[el.dataset.sens]; queueSave(); }
     else if (el.id === "psearch") searchPayers(el.value);
@@ -1200,6 +1259,7 @@
       return;
     }
     const el = ev.target;
+    if (el.dataset.path && el.tagName === "SELECT") { set(el.dataset.path, el.value); if (el.dataset.npiMirror) set(el.dataset.npiMirror, el.value); queueSave(); return; }
     if (el.dataset.baa && el.type === "checkbox") { BAAF[el.dataset.baa] = el.checked; return; }
     if (el.id === "roster") { set("providers.roster", el.checked); dirty = true; await saveNow(); render(true); return; }
     if (el.dataset.closed) {
@@ -1284,6 +1344,7 @@
     if (t.dataset.editEnroll) { enrollEdit[t.dataset.editEnroll] = true; render(true); return; }
     if (t.dataset.goto) { if (t.dataset.focus) go.focusPath = t.dataset.focus; return go(+t.dataset.goto); }
 
+    if (t.dataset.npicorrect) return npiConfirm(t.dataset.npicorrect, t.dataset.val);
     if (t.dataset.npi) return npiLookup(t);
     if (t.dataset.delprov) {
       if (!confirm("Remove this provider and anything entered for them?")) return;

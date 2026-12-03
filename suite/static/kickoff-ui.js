@@ -269,7 +269,7 @@
   }
 
   /* Primary practice address from an NPI Registry LOCATION record (never mailing).
-     Look up & fill / picking a search result is the customer's confirmation, so existing values are overwritten. */
+     Called after the customer answers Yes to "Is this information correct?", so existing values are overwritten. */
   function formatNpiZip(zip) {
     const d = String(zip || "").replace(/\D/g, "");
     if (d.length >= 9) return d.slice(0, 5) + "-" + d.slice(5, 9);
@@ -282,6 +282,7 @@
     const l0 = locs[0] || {};
     const next = { ...l0, street1: loc.street1, street2: loc.street2 || "", city: loc.city || "", state: loc.state || "", zip: formatNpiZip(loc.zip || "") };
     if (opts.npi && !next.group_npi) next.group_npi = opts.npi;
+    if (opts.nameIfBlank && !String(next.name || "").trim()) next.name = String(opts.nameIfBlank).trim();
     locs[0] = next;
     ctx.set("locations", locs);
     if (opts.countPath && !ctx.get(opts.countPath)) ctx.set(opts.countPath, opts.countValue || "1");
@@ -290,10 +291,119 @@
     if (opts.faxPath && loc.fax && !ctx.get(opts.faxPath)) { ctx.set(opts.faxPath, loc.fax); filled.push("fax"); }
     return filled;
   }
+  /* Backfill Primary practice location from a confirmed (Yes) or corrected (No) NPI review.
+     Only fills blank fields so later customer edits are never overwritten. */
+  function syncPrimaryLocationFromNpiReview(ctx, opts = {}) {
+    const r = ctx.get("npi_review.group") || {};
+    if (r.correct !== "Y" && r.correct !== "N") return false;
+    const src = r.correct === "Y" ? (r.found || {}) : (r.entered || {});
+    const locs = (ctx.get("locations") || []).slice();
+    const next = { ...(locs[0] || {}) };
+    let changed = false;
+    const put = (k, v) => {
+      const val = k === "zip" ? formatNpiZip(v || "") : String(v == null ? "" : v).trim();
+      if (!val || String(next[k] || "").trim()) return;
+      next[k] = val; changed = true;
+    };
+    put("street1", src.street1);
+    put("street2", src.street2);
+    put("city", src.city);
+    put("state", src.state);
+    put("zip", src.zip);
+    put("name", opts.practiceName || src.name || "");
+    if (opts.npi) put("group_npi", opts.npi);
+    if (changed) { locs[0] = next; ctx.set("locations", locs); }
+    if (opts.countPath && !ctx.get(opts.countPath) && (next.street1 || next.zip || src.street1 || src.zip)) {
+      ctx.set(opts.countPath, opts.countValue || "1");
+      changed = true;
+    }
+    return changed;
+  }
+  async function fillCountyFromZip(ctx, prefix) {
+    prefix = prefix || "locations.0";
+    const cP = ctx.countyPath && ctx.countyPath(prefix);
+    if (!cP || String(ctx.get(cP) || "").trim()) return false;
+    const z = String(ctx.get(prefix + ".zip") || "").replace(/\D/g, "").slice(0, 5);
+    if (z.length !== 5) return false;
+    try {
+      const d = await ctx.api("GET", "/zip/" + z);
+      if (d && d.result === "found" && d.county) { ctx.set(cP, d.county); return true; }
+    } catch (e) {}
+    return false;
+  }
   async function checkFilledAddress(ctx, prefix) {
     const btn = document.querySelector(`[data-verify="${CSS.escape(prefix || "locations.0")}"]`);
     if (btn) await verifyAddress(ctx, btn);
   }
 
-  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, purchasePanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel, formatNpiZip, applyNpiPracticeAddress, checkFilledAddress };
+  function titleOrgName(name) {
+    return String(name || "").replace(/\b\w+/g, (w) => /^(LLC|PLLC|PC|PA|INC|LLP|MD|DO|NP|PT)$/i.test(w) ? w.toUpperCase() : (w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()));
+  }
+  function snapshotNpiFound(d) {
+    const loc = d.location || {};
+    const code = d.taxonomy_code || ((d.taxonomy || "").split(/\s+/)[0] || "");
+    return {
+      name: d.organization_name || d.name || [d.first, d.last].filter(Boolean).join(" "),
+      taxonomy: d.taxonomy || "", taxonomy_desc: d.taxonomy_desc || "", taxonomy_code: code,
+      first: d.first || "", last: d.last || "", credential: d.credential || "",
+      street1: loc.street1 || "", street2: loc.street2 || "", city: loc.city || "", state: loc.state || "",
+      zip: formatNpiZip(loc.zip || ""), phone: loc.phone || "", fax: loc.fax || "",
+      enumeration_type: d.enumeration_type || "", license_state: d.license_state || "", license_number: d.license_number || "",
+    };
+  }
+  function fmtFoundLine(f) {
+    const addr = [f.street1, f.street2, [f.city, f.state, f.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+    return { name: f.name || [f.first, f.last].filter(Boolean).join(" "), taxonomy: f.taxonomy || f.taxonomy_desc || "", address: addr, phone: f.phone || "", credential: f.credential || "" };
+  }
+  function formatNpiReviewSummary(review) {
+    if (!review || !review.found) return "";
+    const f = fmtFoundLine(review.found), ent = review.entered || {};
+    if (review.correct === "Y") return "Yes — matches the NPI Registry: " + [f.name, f.address, f.phone].filter(Boolean).join(" · ");
+    if (review.correct === "N") {
+      const entered = [ent.name || [ent.first, ent.last].filter(Boolean).join(" "), ent.street1, ent.city, ent.state, ent.zip, ent.phone].filter(Boolean).join(", ");
+      return "No — does not match the NPI Registry (" + [f.name, f.address].filter(Boolean).join(" · ") + ")."
+        + (entered ? " Entered: " + entered + "." : "") + (review.note ? " Note: " + review.note : "");
+    }
+    return "Not yet confirmed";
+  }
+  function npiReviewPanel(review, opts = {}) {
+    const r = review || {}, current = String(opts.currentNpi || "").replace(/\D/g, "");
+    if (!r.found || String(r.npi || "") !== current || current.length !== 10) return "";
+    const f = fmtFoundLine(r.found), key = opts.key, kind = opts.kind || "group";
+    const rows = [["Name", f.name], kind === "provider" && f.credential ? ["Credentials", f.credential] : null,
+      ["Taxonomy", f.taxonomy], f.address ? ["Practice address", f.address] : null, f.phone ? ["Phone", f.phone] : null].filter(Boolean);
+    const yn = [["Y", "Yes"], ["N", "No"]].map(([v, lab]) => `<button type="button" class="chip" role="radio" data-npicorrect="${esc(key)}" data-val="${v}" aria-pressed="${r.correct === v}">${lab}</button>`).join("");
+    let extra = "";
+    if (r.correct === "Y") extra = `<p class="hint">We'll use this ${kind === "group" ? "practice name, address and phone" : "name and specialty"} on the form.</p>`;
+    if (r.correct === "N") {
+      const ent = r.entered || {}, st = opts.states || [];
+      const inp = (suffix, label, val, o = {}) => {
+        const path = `${opts.reviewPath}.entered.${suffix}`;
+        const mir = (opts.mirrors && opts.mirrors[suffix]) ? ` data-npi-mirror="${esc(opts.mirrors[suffix])}"` : "";
+        return `<div class="field tight"><label for="nr-${esc(key)}-${suffix}">${label}</label><input id="nr-${esc(key)}-${suffix}" data-path="${esc(path)}"${mir} type="${o.type || "text"}" value="${esc(val || "")}" ${o.max ? `maxlength="${o.max}"` : ""} ${o.im ? `inputmode="${o.im}"` : ""} autocomplete="off"></div>`;
+      };
+      const fields = kind === "group"
+        ? `${inp("name", "Correct practice name", ent.name)}
+            <div class="row-3">${inp("zip", "ZIP", ent.zip, { im: "numeric", max: 10 })}${inp("city", "City", ent.city)}${`<div class="field tight"><label for="nr-${esc(key)}-state">State</label><select id="nr-${esc(key)}-state" data-path="${esc(opts.reviewPath + ".entered.state")}"${opts.mirrors && opts.mirrors.state ? ` data-npi-mirror="${esc(opts.mirrors.state)}"` : ""}><option value="">Choose…</option>${st.map((s) => `<option ${s === (ent.state || "") ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></div>`}</div>
+            ${inp("street1", "Street address", ent.street1)}${inp("street2", "Suite / unit", ent.street2)}
+            ${inp("phone", "Phone", ent.phone, { type: "tel" })}`
+        : `${opts.mirrors && opts.mirrors.first ? `<div class="row-2">${inp("first", "Correct first name", ent.first)}${inp("last", "Correct last name", ent.last)}</div>` : inp("name", "Correct name", ent.name)}
+            ${inp("phone", "Phone", ent.phone, { type: "tel" })}`;
+      extra = `<div class="npi-entered"><p>Please enter the correct information. Your Continuant Healthcare Solutions team will see how it differs from the registry.</p>
+        ${fields}
+        <div class="field"><label for="nr-${esc(key)}-note">What's different? <span class="muted">(optional)</span></label>
+          <textarea id="nr-${esc(key)}-note" data-path="${esc(opts.reviewPath)}.note" maxlength="1000" placeholder="Anything we should know about the difference">${esc(r.note || "")}</textarea></div>
+        <div class="err" data-err="${esc(opts.reviewPath)}.entered"></div></div>`;
+    }
+    return `<div class="npi-review" data-field="${esc(opts.reviewPath)}.correct">
+      <p class="npi-found-label">NPI Registry result</p>
+      <ul class="npi-found">${rows.map(([k, v]) => `<li><span class="muted">${esc(k)}</span> <b>${esc(v)}</b></li>`).join("")}</ul>
+      <p class="npi-q">Is this information correct? <span class="req" aria-hidden="true">*</span></p>
+      <div class="chips small" role="radiogroup" aria-label="Is this information correct?">${yn}</div>
+      <div class="err" data-err="${esc(opts.reviewPath)}.correct"></div>
+      ${extra}
+    </div>`;
+  }
+
+  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, purchasePanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel, formatNpiZip, applyNpiPracticeAddress, syncPrimaryLocationFromNpiReview, fillCountyFromZip, checkFilledAddress, titleOrgName, snapshotNpiFound, formatNpiReviewSummary, npiReviewPanel };
 })();

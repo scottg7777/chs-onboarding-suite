@@ -28,7 +28,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from cred_app import billing, lookups
+from cred_app import billing, lookups, npi_review
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from shared import kickoff as _kick
 
@@ -256,6 +256,7 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
                     "coding_rules_engine": r["coding_rules_engine_setup"] or "", "claims_timing": r["claims_timing"] or "",
                     "claims_timing_other": r["claims_timing_other"] or "",
                     "objectives": [objs.get(i, "") or "" for i in (1, 2, 3)]},
+        "npi_review": npi_review.parse_stored(r.get("npi_review_json")),
     }
     return a, r
 
@@ -367,6 +368,7 @@ def save_answers_db(row: dict, a: dict, tin_raw: str | None, step: int | None, *
         cols["medicare_group_ptan"] = "N/A"
     if step is not None:
         cols["current_step"] = step
+    cols["npi_review_json"] = npi_review.dump_stored(a.get("npi_review"))
     with db.tx() as conn:
         _insert_answer_history(conn, sid, current, actor, ("large_clear" if len(removed) > LARGE_CLEAR_LIMIT else reason),
                                len(removed), step if step is not None else row.get("current_step"), row.get("tin_enc"))

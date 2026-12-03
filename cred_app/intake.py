@@ -91,7 +91,7 @@ VALID_STEPS = set(SECTIONS) | {0, 8, 9}
 # ------------------------------------------------------------------ field map (docs/intake_field_map.md is generated from this)
 IDENTITY_PREFIXES = (
     "contact.", "business.legal_name", "business.entity_type", "business.dba_yn", "business.dba_name", "business.specialty",
-    "business.npi_status", "business.type2_npi", "business.tin", "situation.ein_registered",
+    "business.npi_status", "business.type2_npi", "npi_review.", "business.tin", "situation.ein_registered",
     "owners.count", "owners.total_pct", "signer.", "office_manager.", "billing_contacts.",
     "practice.phone", "practice.fax", "practice.email", "practice.website", "practice.location_count", "practice.mailing",
     "practice.remit", "uploads.ein_letter", "uploads.w9", "uploads.dba_proof", "uploads.address_file",
@@ -240,9 +240,11 @@ def step_of(path: str, it: dict) -> int:
     from .validation import step_of as cred_step_of
     # Identity basics (official-customer minimum) are collected on step 10.
     if path.startswith(("contact.", "business.legal_name", "business.dba_yn", "business.dba_name",
-                        "business.npi_status", "business.type2_npi", "situation.ein_registered", "business.tin",
+                        "business.npi_status", "business.type2_npi", "npi_review.group", "situation.ein_registered", "business.tin",
                         "milestone.")):
         return 10
+    if path.startswith("npi_review.providers"):
+        return 6
     if path.startswith(("locations.0.street1", "locations.0.street2", "locations.0.city", "locations.0.state",
                         "locations.0.zip", "locations.0.county")):
         return 10

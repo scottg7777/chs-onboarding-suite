@@ -103,3 +103,11 @@ tr.pay-total td{border-top:2px solid var(--navy);font-size:16px;padding-top:12px
 .purchase-recap .btn-row{margin-top:12px;gap:10px;flex-wrap:wrap}
 .milestone-banner{margin:0 0 16px}
 .purchase-agree{margin-top:16px}
+
+.npi-review{margin:12px 0 4px;padding:14px 16px;border:1px solid var(--line, #d5ddd8);border-radius:12px;background:#f7f9f8}
+.npi-found-label,.npi-q{margin:0 0 8px;font-weight:650}
+.npi-found{list-style:none;margin:0 0 12px;padding:0}
+.npi-found li{margin:4px 0}
+.npi-found .muted{display:inline-block;min-width:8.5em}
+.npi-entered{margin-top:12px}
+.npi-entered > p{margin:0 0 10px}

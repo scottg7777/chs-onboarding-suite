@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from typing import Any
+from .npi_review import validate_group, validate_provider
 
 EMAIL_RE = re.compile(r"^[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[A-Za-z]{2,24}$")
 NA_RE = re.compile(r"^\s*(n/?a|not applicable|does not apply|none)\s*$", re.I)
@@ -62,7 +63,7 @@ SECURE_KINDS = {"tin": "TIN / EIN", "ssn": "SSN", "dob": "Date of birth", "home_
 # step numbers in the wizard (0 welcome, 1..7 sections, 8 review, 9 submitted)
 # Section ids are stable (stored in current_step); the wizard shows them easiest-first: 1, 4, 7, 2, 3, 5, 6.
 # The group NPI is asked in section 1 (so its NPPES lookup can prefill the practice address); the W-9 sits with the TIN in 2.
-STEP_OF_PREFIX = [("contact.", 1), ("situation.", 1), ("business.npi_status", 1), ("business.type2_npi", 1), ("business.", 2),
+STEP_OF_PREFIX = [("contact.", 1), ("situation.", 1), ("business.npi_status", 1), ("business.type2_npi", 1), ("npi_review.group", 1), ("npi_review.providers", 6), ("business.", 2),
                   ("uploads.ein_letter", 2), ("uploads.dba_proof", 2), ("uploads.business_license", 2), ("uploads.w9", 2),
                   ("owners.", 3), ("signer.", 3), ("office_manager.", 3),
                   ("practice.", 4), ("locations.", 4), ("uploads.lease", 4), ("uploads.address_file", 4),
@@ -367,6 +368,7 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
     choice("business.npi_status", bu.get("npi_status"))
     if bu.get("npi_status") == "have":
         npi("business.type2_npi", bu.get("type2_npi"))
+        validate_group(e, a, bu.get("type2_npi"))
     req("business.ehr", bu.get("ehr"), "Which EMR/EHR do you use? (enter N/A if none yet)")
     req("business.billing_agency", bu.get("billing_agency"), "Who does your billing? (enter N/A if none yet)")
 
@@ -501,6 +503,7 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
         req(p + ".last", r.get("last"), "Last name.")
         req(p + ".credentials", r.get("credentials"), "Degree / credentials, like MD or LCSW.")
         npi(p + ".npi", r.get("npi"))
+        validate_provider(e, a, i, r.get("npi"))
         req(p + ".specialty", r.get("specialty"), "Specialty.")
         email(p + ".email", r.get("email"))
         if f"providers.{uid}.dob" not in secure:

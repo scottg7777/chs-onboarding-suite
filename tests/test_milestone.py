@@ -160,7 +160,11 @@ def test_skip_path_stamps_official_customer():
         js = httpx.get(f"{BASE}/suite-static/kickoff-ui.js").text
         assert "Skip payment for now" in js and "Confirm purchase" in js and "Something looks wrong" in js
         wiz = httpx.get(f"{BASE}/cred/static/wizard.js").text
-        assert "You're officially onboarded" in wiz and "Identity basics" in wiz
+        assert "<b>Your project has been created.</b>" in wiz and "Please continue to complete the required data as soon as possible." in wiz
+        assert "the sooner we can fully complete ${projectWord}." in wiz
+        assert 'credSold() ? "your credentialing project" : "your project"' in wiz
+        assert "Finish the rest anytime — your answers save automatically" not in wiz
+        assert "Identity basics" in wiz
         skip_fn = wiz.split('case "skip-payment"')[1].split('case "')[0]
         assert "/invoice/skip" in skip_fn and "go(nextOf(step))" in skip_fn
     finally:

@@ -248,6 +248,9 @@ def init() -> None:
             have = {r[1] for r in c.execute("PRAGMA table_info(rcm_locations)").fetchall()}
             if "county" not in have:
                 c.execute("ALTER TABLE rcm_locations ADD COLUMN county TEXT")
+            have_sub = {r[1] for r in c.execute("PRAGMA table_info(rcm_submissions)").fetchall()}
+            if "npi_review_json" not in have_sub:
+                c.execute("ALTER TABLE rcm_submissions ADD COLUMN npi_review_json TEXT")
     if not IS_PG:
         try:
             os.chmod(SQLITE_PATH, 0o600)

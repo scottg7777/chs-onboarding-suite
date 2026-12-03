@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from .bizdays import add_bd
+from cred_app.npi_review import validate_group, validate_provider
 
 EMAIL_RE = re.compile(r"^[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[A-Za-z]{2,24}$")
 NA_RE = re.compile(r"^\s*(n/?a|not applicable|does not apply)\s*$", re.I)
@@ -31,7 +32,7 @@ LABELS = {
 # Sections (ids are stored in current_step, so they never change meaning): 1 About your group, 2 Providers, 3 Insurance payers,
 # 4 Systems access, 5 Billing processes, 8 Locations, tax ID & documents (6 = review, 7 = submitted). The wizard shows them
 # easiest-first: 1, 4, 3, 5, 2, 8. Answers are stored by field key, so moving a question between sections loses nothing.
-STEP_OF_PREFIX = [("group.location_count", 8), ("group.tin", 8), ("group.medicare_group_ptan", 8), ("locations.", 8),
+STEP_OF_PREFIX = [("npi_review.group", 1), ("npi_review.providers", 2), ("group.location_count", 8), ("group.tin", 8), ("group.medicare_group_ptan", 8), ("locations.", 8),
                   ("uploads.address_file", 8), ("uploads.w9", 8), ("uploads.ein_letter", 8),
                   ("group.", 1), ("contacts.", 1), ("providers.", 2), ("uploads.provider_roster", 2), ("payers.", 3), ("systems.", 4),
                   ("billing.", 5)]
@@ -168,6 +169,7 @@ def validate(a: dict, uploads: dict[str, int], tin_on_file: bool, today: dt.date
     if not tin_on_file:
         e["group.tin"] = e.get("group.tin") or "Practice TIN is required (9 digits, like 12-3456789)."
     npi("group.type2_npi", g.get("type2_npi"))
+    validate_group(e, a, g.get("type2_npi"))
     pt = g.get("medicare_group_ptan") or ""
     if req("group.medicare_group_ptan", pt) and not ptan_valid(pt):
         e["group.medicare_group_ptan"] = "PTANs are letters/numbers (5-15 characters), or N/A."
@@ -190,6 +192,7 @@ def validate(a: dict, uploads: dict[str, int], tin_on_file: bool, today: dt.date
             continue
         req(f"providers.list.{i}.name", r.get("name"), "Provider name is required.")
         npi(f"providers.list.{i}.npi", r.get("npi"), allow_na=False)
+        validate_provider(e, a, i, r.get("npi"))
         pv = str(r.get("ptan") or "")
         if req(f"providers.list.{i}.ptan", pv, "Enter the individual Medicare PTAN, or N/A.") and not ptan_valid(pv):
             e[f"providers.list.{i}.ptan"] = "PTANs are letters/numbers (5-15 characters), or N/A."

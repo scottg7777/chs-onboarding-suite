@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, tasks as taskgen
+from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, npi_review, tasks as taskgen
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
@@ -392,6 +392,7 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
         "matched_records_selected": mrec.parse_selected(r.get("matched_records_selected")),
         "practice_locations_selected": mrec.parse_location_selected(r.get("practice_locations_selected")),
         "practice_locations_other": r.get("practice_locations_other") or "",
+        "npi_review": npi_review.parse_stored(r.get("npi_review_json")),
     }
     return a, r
 
@@ -515,6 +516,7 @@ def save_answers_db(row: dict, a: dict, step: int | None, *, actor: str = "syste
         for role in bc.values():
             role.update(first=s(role["first"], 80), last=s(role["last"], 80), email=s(role["email"], 254), phone=norm_phone(role["phone"]))
         cols["billing_contacts_json"] = json.dumps(bc)
+    cols["npi_review_json"] = npi_review.dump_stored(a.get("npi_review"))
     if step is not None:
         cols["current_step"] = step
     tm = lambda v: v if re.fullmatch(r"\d{2}:\d{2}", s(v, 5)) else ""
