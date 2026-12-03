@@ -118,9 +118,15 @@ def test_sign_countersign_pdfs_and_reset():
         assert ba_sig["By:"] == "Samuel Mosier" and ba_sig["Date:"] == ""
         # document hash is unchanged by the displayed BA signature (By:/Date: blank in the hashed text)
         assert "By: Samuel Mosier" not in (pv.get("doc_text") or "")
-        # unsigned draft already shows the cursive BA name and a blank Date
+        # unsigned draft already shows the cursive BA name and a blank Date, including the signature block
         draft_txt = _pdf_text(c.get(f"/cred/api/f/{tok}/baa.pdf").content)
         assert "Samuel Mosier" in draft_txt and "UNSIGNED DRAFT" in draft_txt
+        assert "IN WITNESS WHEREOF" in draft_txt and "FOR COVERED ENTITY" in draft_txt and "FOR BUSINESS ASSOCIATE" in draft_txt
+        # the on-page contract text omits that block; the signing form remains
+        wiz = httpx.get(f"{BASE}/cred/static/wizard.js").text
+        doc_fn = wiz.split("function baaDoc()")[1].split("function baaView()")[0]
+        assert "baa-sig" not in doc_fn and "BAA.signature" not in doc_fn
+        assert "Sign the agreement" in wiz and 'id="baa-sign"' in wiz
         # validation: typed signature must match, consent required, bad drawing rejected
         bad = c.post(f"/cred/api/f/{tok}/baa/sign", json={**SIGNER, "typed_signature": "Someone Else", "agree": False,
                                                            "drawn_signature": "data:image/png;base64,AAAA", "doc_sha256": pv["doc_sha256"]})
@@ -150,6 +156,7 @@ def test_sign_countersign_pdfs_and_reset():
         txt = _pdf_text(customer_pdf)
         assert "Electronic signature audit trail" in txt and pv["doc_sha256"] in txt.replace("\n", "") and "baa-test-agent" in txt
         assert "Test Person" in txt and "Samuel Mosier" in txt and pacific_day in txt
+        assert "IN WITNESS WHEREOF" in txt and "FOR COVERED ENTITY" in txt and "FOR BUSINESS ASSOCIATE" in txt
         assert "Fully executed" in txt and "Applied automatically at customer signing" in txt and "Pending" not in txt
         assert customer_pdf[:4] == b"%PDF" and b"DancingScript" in customer_pdf
         # admin view: already executed; further countersign is refused

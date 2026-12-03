@@ -161,6 +161,8 @@ def test_skip_path_stamps_official_customer():
         assert "Skip payment for now" in js and "Confirm purchase" in js and "Something looks wrong" in js
         wiz = httpx.get(f"{BASE}/cred/static/wizard.js").text
         assert "You're officially onboarded" in wiz and "Identity basics" in wiz
+        skip_fn = wiz.split('case "skip-payment"')[1].split('case "')[0]
+        assert "/invoice/skip" in skip_fn and "go(nextOf(step))" in skip_fn
     finally:
         _cleanup(out)
 

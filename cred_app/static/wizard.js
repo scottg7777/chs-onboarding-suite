@@ -1066,19 +1066,12 @@
         fill("business.legal_name", d.organization_name ? d.organization_name.replace(/\b\w+/g, (w) => /^(LLC|PLLC|PC|PA|INC|LLP|MD|DO)$/i.test(w) ? w.toUpperCase() : w.charAt(0) + w.slice(1).toLowerCase()) : "", "legal name");
         fill("business.specialty", d.taxonomy_desc, "specialty");
         const loc = d.location || {};
-        fill("practice.phone", loc.phone, "phone");
-        if (loc.fax && !get("practice.fax")) fill("practice.fax", loc.fax, "fax");
-        if (loc.street1) {
-          const l0 = (get("locations") || [])[0] || {};
-          if (!l0.street1 && !l0.zip) {
-            const locs = get("locations") || []; locs[0] = { ...l0, street1: loc.street1, street2: loc.street2 || "", city: loc.city, state: loc.state, zip: loc.zip };
-            set("locations", locs); if (!get("practice.location_count")) set("practice.location_count", "1"); filled.push("practice address");
-          }
-        }
+        KUI.applyNpiPracticeAddress(LCTX, loc, { phonePath: "practice.phone", faxPath: "practice.fax", countPath: "practice.location_count", addressLabel: "practice address" }).forEach((x) => { if (!filled.includes(x)) filled.push(x); });
         dirty = true; await saveNow(); render(true);
         const o2 = document.getElementById("npi-" + fid(path));
         if (o2) o2.textContent = `✓ NPI Registry: ${d.name} · ${d.taxonomy}${filled.length ? ` · filled ${filled.join(", ")}` : ""}`;
         if (filled.length) toast(`Found ${d.name}. Filled ${filled.join(", ")}.`);
+        await KUI.checkFilledAddress(LCTX, "locations.0");
       }
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   }
@@ -1101,21 +1094,14 @@
     if (step === 15) render(true);
   }
   function baaDoc() {
-    const blocks = BAA.blocks.map((b) => {
+    /* The IN WITNESS WHEREOF signature block is omitted here (it still appears, filled, in the PDF). */
+    const blocks = BAA.blocks.filter((b) => !/^\s*IN WITNESS WHEREOF\b/i.test(b.t || "")).map((b) => {
       if (b.k === "title") return `<h2 class="baa-title">${esc(b.t)}</h2>`;
       if (b.k === "h") return `<h3 class="baa-h">${esc(b.t)}</h3>`;
       const lab = /^(\(?[0-9A-Za-z]{1,5}[.)]|[0-9]{1,2}|[ivx]{1,4})\s+/.test(b.t);
       return `<p class="baa-p baa-l${Math.min(b.lvl, 6)}${lab ? " baa-hang" : ""}">${esc(b.t)}</p>`;
     }).join("");
-    const side = (rows, scriptBy) => rows.map(([k, v]) => {
-      if (k.startsWith("FOR ")) return `<p class="baa-sig-head">${esc(k)}</p>`;
-      const val = !v ? '<span class="baa-line"></span>'
-        : (scriptBy && k === "By:") ? `<span class="baa-sig-script">${esc(v)}</span>`
-        : `<b>${esc(v)}</b>`;
-      return `<p>${k ? `<span class="muted">${esc(k)}</span> ` : ""}${val}</p>`;
-    }).join("");
-    return `<div class="baa-doc" tabindex="0" aria-label="Business Associate Agreement text">${blocks}
-      <div class="baa-sig"><div>${side(BAA.signature.covered_entity, false)}</div><div>${side(BAA.signature.business_associate, true)}</div></div></div>`;
+    return `<div class="baa-doc" tabindex="0" aria-label="Business Associate Agreement text">${blocks}</div>`;
   }
   function baaView() {
     if (!BAA) { loadBaa(); return `${eb(15)}<h1>Business Associate Agreement</h1><p class="muted">Loading the agreement…</p>`; }
@@ -1329,7 +1315,7 @@
           const d = await api("POST", "/invoice/skip");
           absorb(d, false);
           toast("You skipped payment for now. We'll send the invoice later.");
-          render(true);
+          return go(nextOf(step));
         } catch (e) { toast(e.message); t.disabled = false; }
         return;
       }

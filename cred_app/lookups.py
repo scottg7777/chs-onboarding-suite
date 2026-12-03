@@ -25,6 +25,14 @@ UA = {"User-Agent": "CHS-Onboarding/1.0 (+https://www.continuant.com)"}
 _DIRS = {"N", "S", "E", "W", "NE", "NW", "SE", "SW", "PO", "US", "FM", "SR", "CR"}
 
 
+def format_npi_zip(postal: str) -> str:
+    """NPPES postal_code is 5 or 9 digits (often unhyphenated). Keep ZIP+4 when present; otherwise 5 digits."""
+    digits = re.sub(r"\D", "", postal or "")
+    if len(digits) >= 9:
+        return f"{digits[:5]}-{digits[5:9]}"
+    return digits[:5]
+
+
 def tc(v: str) -> str:
     """Title-case an address line, keeping directionals upper case and ordinals lower case (1st, 22nd)."""
     out = []
@@ -219,7 +227,7 @@ def npi_detail(npi: str) -> dict:
     """One NPI from the public NPPES registry, shaped for prefill (name, taxonomy, license, location / mailing address)."""
     if not re.fullmatch(r"\d{10}", npi or ""):
         return {"result": "invalid"}
-    hit = _cached("npi:" + npi)
+    hit = _cached("npi:v2:" + npi)
     if hit:
         return hit
     try:
@@ -236,7 +244,7 @@ def npi_detail(npi: str) -> dict:
     loc = next((a for a in (x.get("addresses") or []) if a.get("address_purpose") == "LOCATION"), {})
     mail = next((a for a in (x.get("addresses") or []) if a.get("address_purpose") == "MAILING"), {})
     addr = lambda a: {"street1": tc(a.get("address_1") or ""), "street2": tc(a.get("address_2") or ""), "city": tc(a.get("city") or ""),
-                      "state": a.get("state") or "", "zip": (a.get("postal_code") or "")[:5], "phone": a.get("telephone_number") or "",
+                      "state": a.get("state") or "", "zip": format_npi_zip(a.get("postal_code") or ""), "phone": a.get("telephone_number") or "",
                       "fax": a.get("fax_number") or ""} if a else {}
     out = {"result": "found" if bi.get("status", "A") == "A" else "inactive", "name": name[:150],
            "enumeration_type": "NPI-2" if x.get("enumeration_type") == "NPI-2" else "NPI-1",
@@ -244,4 +252,4 @@ def npi_detail(npi: str) -> dict:
            "first": bi.get("first_name") or "", "last": bi.get("last_name") or "", "credential": (bi.get("credential") or "").replace(".", ""),
            "organization_name": bi.get("organization_name") or "", "license_state": tx.get("state") or "", "license_number": tx.get("license") or "",
            "location": addr(loc), "mailing": addr(mail)}
-    return _put("npi:" + npi, out)
+    return _put("npi:v2:" + npi, out)

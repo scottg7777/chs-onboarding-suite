@@ -268,5 +268,32 @@
     </div>`;
   }
 
-  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, purchasePanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel };
+  /* Primary practice address from an NPI Registry LOCATION record (never mailing).
+     Look up & fill / picking a search result is the customer's confirmation, so existing values are overwritten. */
+  function formatNpiZip(zip) {
+    const d = String(zip || "").replace(/\D/g, "");
+    if (d.length >= 9) return d.slice(0, 5) + "-" + d.slice(5, 9);
+    return d.slice(0, 5);
+  }
+  function applyNpiPracticeAddress(ctx, loc, opts = {}) {
+    const filled = [];
+    if (!loc || !String(loc.street1 || "").trim()) return filled;
+    const locs = (ctx.get("locations") || []).slice();
+    const l0 = locs[0] || {};
+    const next = { ...l0, street1: loc.street1, street2: loc.street2 || "", city: loc.city || "", state: loc.state || "", zip: formatNpiZip(loc.zip || "") };
+    if (opts.npi && !next.group_npi) next.group_npi = opts.npi;
+    locs[0] = next;
+    ctx.set("locations", locs);
+    if (opts.countPath && !ctx.get(opts.countPath)) ctx.set(opts.countPath, opts.countValue || "1");
+    filled.push(opts.addressLabel || "practice address");
+    if (opts.phonePath && loc.phone) { ctx.set(opts.phonePath, loc.phone); filled.push("phone"); }
+    if (opts.faxPath && loc.fax && !ctx.get(opts.faxPath)) { ctx.set(opts.faxPath, loc.fax); filled.push("fax"); }
+    return filled;
+  }
+  async function checkFilledAddress(ctx, prefix) {
+    const btn = document.querySelector(`[data-verify="${CSS.escape(prefix || "locations.0")}"]`);
+    if (btn) await verifyAddress(ctx, btn);
+  }
+
+  window.KickoffUI = { locationChoicesPanel,  esc, money, cents, longDate, fmtDate, paintProgress, recapPanel, purchasePanel, paySection, startPay, zipAutofill, verifyAddress, useAddress, matchedRecordsPanel, formatNpiZip, applyNpiPracticeAddress, checkFilledAddress };
 })();

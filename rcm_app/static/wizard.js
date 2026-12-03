@@ -307,17 +307,12 @@
         fill("group.legal_name", d.organization_name ? d.organization_name.replace(/\b\w+/g, cap) : "", "legal name");
         fill("group.specialty", d.taxonomy_desc, "specialty");
         const loc = d.location || {};
-        if (loc.street1) {
-          const l0 = (get("locations") || [])[0] || {};
-          if (!l0.street1 && !l0.zip) {
-            const locs = get("locations") || []; locs[0] = { ...l0, street1: loc.street1, street2: loc.street2 || "", city: loc.city, state: loc.state, zip: loc.zip, group_npi: l0.group_npi || npi };
-            set("locations", locs); if (!get("group.location_count")) set("group.location_count", "1"); filled.push("primary address");
-          }
-        }
+        KUI.applyNpiPracticeAddress(LCTX, loc, { npi, countPath: "group.location_count", addressLabel: "primary address" }).forEach((x) => { if (!filled.includes(x)) filled.push(x); });
         dirty = true; await saveNow(); render(true);
         const o2 = document.getElementById("npi-" + fid(path));
         if (o2) o2.textContent = `✓ NPI Registry: ${d.name} · ${d.taxonomy}${filled.length ? ` · filled ${filled.join(", ")}` : ""}`;
         if (filled.length) toast(`Found ${d.name}. Filled ${filled.join(", ")}.`);
+        await KUI.checkFilledAddress(LCTX, "locations.0");
       }
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   }
@@ -449,6 +444,16 @@
     if (t.dataset.delrow) { const rows = get("providers.list"); rows.splice(+t.dataset.delrow, 1); dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.unupload) { try { const d = await api("DELETE", `/uploads/${t.dataset.unupload}`); absorb(d, false); render(true); } catch (e) { toast(e.message); } return; }
     switch (t.id) {
+      case "skip-payment": {
+        t.disabled = true;
+        try {
+          const d = await api("POST", "/invoice/skip");
+          absorb(d, false);
+          toast("You skipped payment for now. We'll send the invoice later.");
+          return go(nextOf(step), true);
+        } catch (e) { toast(e.message); t.disabled = false; }
+        return;
+      }
       case "next": return go(nextOf(step), true);
       case "back": return go(prevOf(step));
       case "addprov": { const rows = get("providers.list") || []; if (rows.length < 10) rows.push({ name: "", npi: "", ptan: "" }); set("providers.list", rows); render(true); return; }
