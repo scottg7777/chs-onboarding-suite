@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, npi_review, payer_recs, tasks as taskgen
+from . import baa, billing, db, exports, genesis, intake, lookups, matched_records as mrec, npi_review, payer_recs, tasks as taskgen
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
@@ -1557,7 +1557,7 @@ def intake_admin(sub_id: int) -> dict | None:
             "phases": db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                              (it["id"],)),
             "sections": intake.sections_public(it), "consulting": intake.consulting_answers(it) if it["sold_consulting"] else None,
-            "rcm": rd, "migrated_from": mig, "baa": baa_admin(it),
+            "rcm": rd, "migrated_from": mig, "baa": baa_admin(it), "genesis": genesis.admin_view(it["id"]),
             "milestone": _milestone_public(sub_id, it, intake.enrich_answers(it, load_answers(sub_id)[0]))}
 
 
@@ -2570,6 +2570,54 @@ def _admin_intake(sub_id: int) -> dict:
     if not it:
         raise HTTPException(404, "This record is not a unified onboarding intake.")
     return it
+
+
+# --------------------------------------------------------------------------- Genesis push (admin + box alert feed)
+@app.get("/api/admin/genesis")
+def admin_genesis(request: Request, ping: int = 0):
+    """Genesis sync overview for the admin: configuration, counts, open alerts. No field values, payloads or token."""
+    require_admin(request)
+    counts = {r["status"]: r["n"] for r in db.all("SELECT status, COUNT(*) AS n FROM genesis_outbox GROUP BY status")}
+    out = {"configured": genesis.configured(), "base": genesis.base_url() if genesis.configured() else "", "counts": counts,
+           "alerts": genesis.alerts()}
+    if ping:
+        out["ping"] = genesis.ping()
+    return out
+
+
+@app.post("/api/admin/submissions/{sub_id}/genesis/retry")
+def admin_genesis_retry(request: Request, sub_id: int):
+    require_admin(request)
+    it = intake.by_host(sub_id)
+    if not it:
+        raise HTTPException(404, "No unified intake for this form.")
+    if not genesis.retry(it["id"]):
+        raise HTTPException(409, "Nothing to retry (not confirmed yet, test record, or a send is in progress).")
+    return genesis.admin_view(it["id"])
+
+
+@app.post("/api/admin/genesis/ack")
+def admin_genesis_ack(request: Request):
+    require_admin(request)
+    n = 0
+    with db.tx() as c:
+        n = c.execute("UPDATE genesis_outbox SET alert_ack_at = ? WHERE status = 'failed' AND alert_ack_at IS NULL", (iso(now()),)).rowcount
+    return {"acknowledged": n}
+
+
+@app.get("/api/sync/genesis-alerts")
+def sync_genesis_alerts(request: Request):
+    """For the box: open Genesis sync failures (safe fields only) so Scott can be emailed. Bearer SYNC_TOKEN."""
+    require_sync(request)
+    return {"alerts": genesis.alerts()}
+
+
+@app.post("/api/sync/genesis-alerts/ack")
+async def sync_genesis_alerts_ack(request: Request):
+    require_sync(request)
+    b = await _json(request)
+    ids = b.get("intake_ids") if isinstance(b.get("intake_ids"), list) else []
+    return {"acknowledged": genesis.ack_alerts(ids)}
 
 
 @app.get("/api/admin/submissions/{sub_id}/baa")

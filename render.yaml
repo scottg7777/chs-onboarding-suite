@@ -46,5 +46,9 @@ services:
         sync: false
       - key: USPS_CLIENT_SECRET
         sync: false
+      - key: GENESIS_API_BASE        # Genesis Project Intake API base URL, e.g. https://genesis-demo.chs.continuant.com/api/v1/
+        sync: false
+      - key: GENESIS_API_TOKEN       # Genesis API token (Authorization: Token ...). Never commit or log.
+        sync: false
       - key: CRED_SYNC_TOKEN         # bearer token for cred_sync.py / provision_cred_from_closed_won.py (cred-implementation/.secrets/admin.env)
         sync: false

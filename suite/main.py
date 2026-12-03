@@ -38,6 +38,8 @@ def _startup() -> None:
     cred_main.db.init()
     rcm_main.KB.init()
     cred_main.KB.init()
+    from cred_app import genesis
+    genesis.start_worker()       # outbound Genesis project push (outbox + retries)
 
 
 @landing.middleware("http")

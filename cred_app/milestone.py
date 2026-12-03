@@ -179,6 +179,12 @@ def maybe_confirm(it: dict, snap: dict) -> dict:
     row = intake.by_id(it["id"])
     snap["customer_confirmed"] = True
     snap["customer_confirmed_at"] = (row or {}).get("customer_confirmed_at") or ts
+    # Hand off to Genesis. Only writes an outbox row (idempotent per intake); the worker thread does the network call.
+    try:
+        from . import genesis
+        genesis.enqueue(row or it)
+    except Exception:
+        pass
     return snap
 
 

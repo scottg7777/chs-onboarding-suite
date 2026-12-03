@@ -28,8 +28,28 @@
       $("#i-cust").insertAdjacentHTML("beforeend", d.customers.map((c) => `<option value="${c.id}">${esc(c.practice_name)} (#${c.id})</option>`).join(""));
     }).catch(() => {});
   }
+  function genesisSection(g) {
+    if (!g) return "";
+    const bad = g.status === "failed";
+    const rows = [["Status", `<span class="pill ${g.status === "done" ? "ok" : bad ? "bad" : "warn"}">${esc(g.label)}</span>`],
+      ["Attempts", g.status === "none" ? "—" : `${g.attempts || 0} of ${g.max_attempts}`],
+      ["Queued", local(g.queued_at)], ["Synced", local(g.done_at)],
+      ["Next attempt", g.status === "pending" ? local(g.next_attempt_at) : "—"],
+      ["Last error", g.last_error ? esc(g.last_error) : "—"],
+      ["Genesis project id", g.project_id ? esc(g.project_id) + (g.adopted_existing ? " (existing project with this name was reused)" : "") : "—"],
+      ["Genesis group id", g.group_id ? esc(g.group_id) : "—"]];
+    const canRetry = g.status === "failed" || g.status === "pending" || g.status === "done";
+    return `<div class="review-sec"><h3>Genesis sync</h3>${bad ? '<div class="risk-banner">Genesis sync failed after all attempts. Fix the cause (see last error), then press Retry.</div>' : ""}
+      <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
+      ${g.status !== "none" && canRetry ? '<div class="btn-row"><button class="btn btn-ghost btn-small" data-act="genesis-retry" type="button">Retry Genesis sync now</button></div>' : ""}
+      ${!g.configured ? '<p class="muted">GENESIS_API_BASE / GENESIS_API_TOKEN are not set on this server, so nothing is sent.</p>' : ""}</div>`;
+  }
   async function loadList() {
     const d = await api("GET", "/cred/api/admin/submissions");
+    api("GET", "/cred/api/admin/genesis").then((g) => {
+      const el = $("#genesis-alert");
+      if (el) el.innerHTML = g.alerts && g.alerts.length ? `<div class="risk-banner">Genesis sync failed for ${g.alerts.length} deal(s): ${g.alerts.map((a) => esc(a.practice_name || "deal " + a.deal_id)).join(", ")}. Open each one's Deal &amp; phases tab to see the error and retry.</div>` : "";
+    }).catch(() => {});
     $("#list").innerHTML = d.submissions.length ? `<table class="inv"><thead><tr><th>#</th><th>Practice</th><th>Status</th><th>Completeness</th><th>Target Date for Practice to Start</th><th>Tasks</th><th>Enrollments approved</th><th>Customer / deal</th><th>Updated</th><th></th></tr></thead><tbody>${d.submissions.map((s) => `
       <tr><td>${s.id}</td><td><b>${esc(s.practice || "(not entered yet)")}</b>${s.is_test ? '<span class="test-flag">TEST</span>' : ""}${prodBadges(s)}<br><span class="muted">${esc(s.contact)} · ${esc(s.source)}${s.edit_count ? ` · edited ${s.edit_count}×` : ""}</span></td>
       <td><span class="status ${s.status}">${esc(s.status)}</span></td>
@@ -136,6 +156,7 @@
         ["Customer confirmed", yn(ms.customer_confirmed, ms.customer_confirmed_at)],
         ["Gate ready", ms.gate_ready ? "Yes — waiting for box sync to create/link the customer & project" : "Not yet"],
       ])}</div>
+        ${genesisSection(it.genesis)}
         <div class="review-sec"><h3>One managed project: ${esc(it.products_phrase)}</h3>${kv([["Products (phase order)", it.products.join(" → ")], ["Deal id", it.deal_id || "—"], ["Intake status", it.status], ["Identity verified", local(it.identity_verified_at)], ["Submitted", local(it.submitted_at)], ["Built from older forms", it.migrated_from ? Object.entries(it.migrated_from).filter(([k]) => ["cred", "rcm"].includes(k)).map(([k, v]) => `${k} #${v}`).join(", ") : "—"]])}
         <div class="tablewrap"><table class="tasks"><thead><tr><th>#</th><th>Phase</th><th>Status</th><th>Data complete</th></tr></thead><tbody>${it.phases.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.phase === "rcm" ? "RCM (billing)" : p.phase[0].toUpperCase() + p.phase.slice(1))}</td><td>${esc(p.status)}</td><td>${local(p.data_complete_at)}</td></tr>`).join("")}</tbody></table></div>
         <p class="muted">Sections shown to the customer: ${it.sections.map((x) => esc(x.title)).join(" · ")}</p></div>`;
@@ -296,6 +317,7 @@
       switch (t.dataset.act) {
         case "verify": await api("POST", `/cred/api/admin/submissions/${id}/verify`); break;
         case "baa-cs": { if (!confirm(`Countersign this BAA as ${$("#cs-name").value} (${$("#cs-title").value})?`)) return; await api("POST", `/cred/api/admin/submissions/${id}/baa/countersign`, { name: $("#cs-name").value, title: $("#cs-title").value, date: $("#cs-date").value }); tab = "baa"; break; }
+        case "genesis-retry": { if (!confirm("Send this project to Genesis again? Anything already created there is reused, not duplicated.")) return; await api("POST", `/cred/api/admin/submissions/${id}/genesis/retry`); tab = "deal"; break; }
         case "baa-reset": { if (prompt("Type RESET to void this test BAA signature (kept in history) so it can be signed again.") !== "RESET") return; await api("POST", `/cred/api/admin/submissions/${id}/baa/reset`, { confirm: "RESET" }); tab = "baa"; break; }
         case "reopen": if (!confirm("Reopen this form so the customer can edit it with the same link? Changes are recorded.")) return; await api("POST", `/cred/api/admin/submissions/${id}/reopen`); break;
         case "regen": await api("POST", `/cred/api/admin/submissions/${id}/regenerate-tasks`); break;
