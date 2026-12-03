@@ -351,7 +351,8 @@ def rcm_payload(it: dict, a: dict) -> dict:
     over = truthy(pv.get("over_10")) and not it.get("sold_credentialing")
     return {"group": g, "contacts": {"primary": dict(bc.get("primary") or {}), "secondary": dict(bc.get("secondary") or {})},
             "locations": locs, "providers": {"over_10": over, "list": rows[:10]},
-            "payers": dict(part.get("payers") or {}), "systems": sy, "billing": dict(part.get("billing") or {})}
+            "payers": dict(part.get("payers") or {}), "systems": sy, "billing": dict(part.get("billing") or {}),
+            "npi_review": a.get("npi_review") if isinstance(a.get("npi_review"), dict) else {}}   # one NPI confirmation (Section 1) for both
 
 
 def save_rcm(it: dict, a: dict, tin_raw: str | None = None) -> None:
@@ -487,6 +488,8 @@ def _map_rcm_error(path: str) -> str | None:
     m = re.match(r"contacts\.(primary|secondary)\.(\w+)$", path)
     if m:
         return f"billing_contacts.{m.group(1)}.{m.group(2)}"
+    if path.startswith("npi_review."):
+        return path                                    # same Section 1 confirmation the Credentialing side asks
     m = re.match(r"providers\.list\.(\d+)\.(name|npi|ptan)$", path)
     if m:
         return f"providers.list.{m.group(1)}." + {"name": "first", "npi": "npi", "ptan": "medicare_ptan"}[m.group(2)]

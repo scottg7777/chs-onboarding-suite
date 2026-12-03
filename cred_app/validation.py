@@ -592,6 +592,10 @@ def validate(a: dict, uploads: dict[str, int], secure: set[str], today: dt.date)
     # ---- 7 Payers
     sel = (py.get("selected") or {}) if isinstance(py.get("selected"), dict) else {}
     other = (py.get("other") or "").strip()
+    if py.get("mode") not in ("know", "analyze") and not sel and (not other or is_na(other)):
+        e["payers.mode"] = "Choose whether you know which payers you want, or want us to analyze the top payers for your area."
+    if py.get("mode") == "analyze" and not sel and not (isinstance(py.get("recommendation"), dict) and py["recommendation"].get("results")):
+        e["payers.recommendation"] = "Click Make Recommendations, or switch to picking the payers yourself."
     if not sel and (not other or is_na(other)):
         e["payers.selected"] = "Pick the insurance plans you want to be enrolled with (or list them under Other)."
     for k, p in sel.items():

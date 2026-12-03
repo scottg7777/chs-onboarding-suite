@@ -151,3 +151,8 @@ label.inline{display:inline-flex;gap:8px;align-items:center;font-weight:500}
   #skip,#review-jump{flex:1 1 auto;min-height:44px;font-size:15px;padding:10px 14px}
   #next,#back{min-height:44px}
 }
+
+.payer-recs{margin:12px 0 18px}
+.payer-rec-table{width:100%;border-collapse:collapse;font-size:.92em;margin:8px 0}
+.payer-rec-table th,.payer-rec-table td{border-bottom:1px solid #e5e7eb;padding:6px 8px;text-align:left;vertical-align:top}
+.payer-rec-table .pill{font-size:.75em;padding:1px 6px;border-radius:9px;background:#fff4d6;color:#8a5a00}

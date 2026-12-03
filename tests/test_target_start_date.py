@@ -14,7 +14,8 @@ def test_opening_date_label_is_prominent_on_form_review_and_admin():
     assert "Practice opening date" not in js
     assert '["Target Date for Practice to Start", fmtDate(b.opening_date)]' in js
     assert js.count('["Target Date for Practice to Start", fmtDate(b.opening_date)]') >= 2  # cred review + unified review
-    assert "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days." in js
+    assert js.count('hint: "The date you opened or plan to open."') == 2
+    assert "45 to 65+ business days" not in js
     assert 'cls: "target-start"' in js
     assert ".field.target-start" in css and "font-weight:750" in css
     assert "Practice opening date" not in admin

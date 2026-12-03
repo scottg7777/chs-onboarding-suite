@@ -148,8 +148,12 @@ def test_identity_saved_once_flows_to_rcm_record_and_submit_completes_phases():
         rp["group"]["go_live_date"] = _go_live()
         a["rcm"] = rp
         a["business"] = dict(a["business"], ehr="Synthetic EHR")
+        # Yes on "Is this information correct?" for the group and provider NPI Registry results (required since the NPI review step)
+        a["npi_review"] = {"group": {"npi": NPI_G, "correct": "Y", "found": {"name": "Synthetic Unified Clinic PLLC", "street1": "1 Test Way"}},
+                           "providers": [{"npi": NPI_P, "correct": "Y", "found": {"first": "PAT", "last": "PROVIDER"}}]}
         st = c.put(f"/cred/api/f/{tok}/answers", json={"answers": a, "step": 31, "sensitive": {"business.tin": "98-7654321"}}).json()
         left = set(st["errors"]) - {"baa.signed"}
+        assert not any(k.startswith("rcm.npi_review") for k in st["errors"])
         assert left <= {"uploads.w9", "uploads.ein_letter"}, sorted(left)
         assert st["masks"]["business.tin"].endswith("4321") and st["current_step"] == 31
         # the RCM record got Section 1 written through (legal name, TIN, location group NPI, billing contacts, provider PTAN)

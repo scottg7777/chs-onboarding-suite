@@ -431,7 +431,7 @@
           : note(`No EIN yet? We'll add a task for you to <a href="${esc(L.irs.ein_apply)}" target="_blank" rel="noopener">apply online at irs.gov</a> and upload the CP575 letter when it arrives.`)}
         ${get("business.dba_yn") === "Y" ? text("business.dba_name", "DBA name") + uploadBox("dba_proof", "Proof of DBA", "Assumed-name certificate or state filing.") : ""}
         ${get("business.license") === "Y" ? `<div class="row-3">${text("business.license_number", "License number")}${stateSel("business.license_state", "State", { required: false })}${date("business.license_exp", "Expires", { required: false })}</div>${uploadBox("business_license", "Business license copy")}` : ""}
-        ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days.", cls: "target-start" })}
+        ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open.", cls: "target-start" })}
         ${yn("business.ehr", "Do you use an EHR / practice management system yet?", "Which EHR / practice management system?", { list: "dl-ehr" })}
         ${yn("business.billing_agency", "Does someone already do your billing (in-house or a billing company)?", "Who does your billing?")}
         ${uploadBox("w9", "Signed and dated W-9", `Use the current IRS form (<a href="${esc(L.irs.w9)}" target="_blank" rel="noopener">download the W-9 from irs.gov</a>). The name and TIN must match your IRS letter, and the address should be your remittance address.`)}
@@ -603,11 +603,28 @@
       const nSel = Object.keys(sel).length;
       const title = cap ? `Select ${cap} Payers` : "Insurance plans (payers)";
       const over = (cap && nSel > cap) ? `<div class="callout payer-over" role="status">You've selected ${nSel} plans, more than the ${cap} payers in your proposal. You can keep these; we'll follow up about the difference.</div>` : "";
+      const topN = cap || 10;
+      const mode = get("payers.mode") || (nSel ? "know" : "");
+      const rec = get("payers.recommendation") || {};
+      const recRows = (rec.results || []);
+      const recBox = mode !== "analyze" ? "" : `<div class="payer-recs" data-field="payers.recommendation">
+          <div class="btn-row"><button class="btn btn-primary btn-small" type="button" data-payerrecs="1">${recRows.length ? "Re-run recommendations" : "Make Recommendations"}</button>
+          ${recRows.length ? `<button class="btn btn-ghost btn-small" type="button" data-payerrecs-all="1">Accept all ${recRows.length}</button>` : ""}</div>
+          <div class="err" data-err="payers.recommendation"></div>
+          ${recRows.length ? `<p class="hint">Top ${recRows.length} for ${esc(rec.inputs.county)}, ${esc(rec.inputs.state)}${rec.inputs.specialty ? " · " + esc(rec.inputs.specialty) : ""} (${esc(rec.inputs.profile_label || "")}). Check the ones you want; they're added to your selected plans below.</p>
+          <table class="payer-rec-table"><thead><tr><th></th><th>#</th><th>Payer</th><th>Type</th><th>Covered lives in your county</th><th>Why</th></tr></thead><tbody>
+          ${recRows.map((r) => `<tr><td><input type="checkbox" aria-label="Select ${esc(r.name)}" data-payer="${esc(r.key)}" data-pname="${esc(r.name)}" data-pgroup="${esc("Recommended · " + r.type)}" data-pstate="${esc(rec.inputs.state)}" data-pid="${esc(r.stedi_payer_id || "")}" ${sel[r.key] ? "checked" : ""}></td>
+            <td>${r.rank}</td><td><b>${esc(r.name)}</b></td><td>${esc(r.type)}</td>
+            <td>${Number(r.lives).toLocaleString()}${r.estimate ? ' <span class="pill">estimate</span>' : ""}<div class="hint">${esc(r.source)} (${esc(r.year)})${r.estimate ? "<br>" + esc(r.basis) : ""}</div></td>
+            <td>${esc(r.reason)}</td></tr>`).join("")}</tbody></table>
+          <p class="hint">${esc(rec.method || "")} Sources: ${(rec.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)} (${esc(s.period)})</a>`).join("; ")}.</p>` : `<p class="muted">We'll rank payers by how many covered people they have in your county, using public CMS and Census data, your practice address and your specialty.</p>`}</div>`;
       return `${editBanner()}${eb(7)}<h1>${title}</h1>
         ${note(`Pick every plan you want your group and providers enrolled with. ${get("situation.medicare") === "Y" ? "Medicare is enrolled through PECOS; your Medicare contractor is listed under Government. " : ""}${get("situation.medicaid") === "Y" ? "Medicaid managed-care plans need your Medicaid ID first; we'll sequence that for you." : ""}`)}
+        ${chips("payers.mode", "How would you like to choose your payers?", [["know", "I know which payers I want"], ["analyze", `Analyze the top ${topN} payers for your specialty in your area`]])}
+        ${recBox}
         <div class="field" data-field="payers.selected"><label>Selected plans (${nSel})${cap ? ` <span class="muted payer-progress">Selected ${nSel} of ${cap}</span>` : ""}</label>${chosen || '<p class="muted">None yet.</p>'}${over}<div class="err" data-err="payers.selected"></div></div>
-        <div class="field"><label for="psearch">Search for another plan</label><input id="psearch" type="search" autocomplete="off" placeholder="Type a plan name, e.g. Aetna"><div id="presults" class="plist"></div></div>
-        ${groups}
+        ${mode ? `<div class="field"><label for="psearch">${mode === "analyze" ? "Add other plans" : "Search for another plan"}</label><input id="psearch" type="search" autocomplete="off" placeholder="Type a plan name, e.g. Aetna"><div id="presults" class="plist"></div></div>
+        ${groups}` : ""}
         ${yn("payers.other", "Any other plans that aren't listed?", "Other plans (one per line)", { area: true, required: false, max: 3000 })}
         ${yn("payers.workers_comp", "Do you want to bill any workers' compensation carriers?", "Workers' compensation carriers (one per line)", { area: true, required: false, max: 1000 })}`;
     },
@@ -627,7 +644,8 @@
         4: [["Locations", pr.location_count], ...(A.locations || []).slice(0, { "1": 1, "2": 2, "3": 3, "4": 4, "5+": 4 }[pr.location_count] || 0).map((l, i) => [`Location ${i + 1}`, `${l.street1 || ""}, ${l.city || ""}, ${l.state || ""} ${l.zip || ""}`])],
         5: [["Bank", `${bk.bank_name || ""} · ${bk.account_name || ""}`], ["Routing / account", `${m["banking.routing"] || "—"} / ${m["banking.account"] || "—"}`]],
         6: (A.providers?.list || []).map((p, i) => [`Provider ${i + 1}`, `${p.first || ""} ${p.last || ""}, ${p.credentials || ""} · NPI ${p.npi || ""} · SSN ${m[`providers.${p.uid}.ssn`] || "—"} · DOB ${m[`providers.${p.uid}.dob`] || "—"}`]),
-        7: Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)]),
+        7: [...(A.payers?.mode ? [["How payers were chosen", A.payers.mode === "analyze" ? `Analyzed top payers for ${A.payers.recommendation?.inputs?.county || "your area"}` : "Customer knew which payers they wanted"]] : []),
+          ...Object.values(A.payers?.selected || {}).map((p) => [p.name, lab(p.in_network)])],
       };
       const block = (s) => `<div class="review-sec"><div class="review-head"><h3>${rank(s)}. ${STEPS[s]}</h3>${byStep[s] ? `<span class="pill bad">${byStep[s].length} to fix</span>` : '<span class="pill ok">Complete</span>'}<button class="btn-link" type="button" data-goto="${s}">Edit</button></div>
         <dl class="kv">${(rows[s] || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || "—")}</dd>`).join("")}</dl>
@@ -821,7 +839,7 @@
       return `${editBanner()}${eb(2)}<h1>Credentialing details</h1>
         ${chips("business.license", "Does your city/county/state require a business license?", opt("business.license"), { small: true })}
         ${get("business.license") === "Y" ? `<div class="row-3">${text("business.license_number", "License number")}${stateSel("business.license_state", "State", { required: false })}${date("business.license_exp", "Expires", { required: false })}</div>${uploadBox("business_license", "Business license copy")}` : ""}
-        ${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open. Enrollments typically take 45 to 65+ business days.", cls: "target-start" })}
+        ${date("business.opening_date", "Target Date for Practice to Start:", { hint: "The date you opened or plan to open.", cls: "target-start" })}
         ${yn("business.ehr", "Do you use an EHR / practice management system yet?", "Which EHR / practice management system?", { list: "dl-ehr" })}
         ${yn("business.billing_agency", "Does someone already do your billing (in-house or a billing company)?", "Who does your billing?")}
         <datalist id="dl-ehr">${(L.ehrs || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
@@ -954,6 +972,19 @@
   const stepOf = (p) => (ERRSTEP[p] !== undefined ? ERRSTEP[p] : (PREFIX.find(([x]) => p.startsWith(x)) || [0, 0])[1]);
   function fmtDate(iso) { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${m}-${d}-${y}`; }
 
+  async function payerRecs(btn) {
+    btn.disabled = true; const label = btn.textContent; btn.textContent = "Analyzing…";
+    try {
+      await saveNow();
+      const cap = (S.recap && S.recap.payer_count) ? +S.recap.payer_count : 10;
+      const d = await api("POST", "/payer-recommendations", { n: cap });
+      set("payers.mode", "analyze");
+      set("payers.recommendation", d.recommendation);
+      absorb(d, false);
+      render(true);
+      toast("Here are your top payers. Check the ones you want.");
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = label; }
+  }
   async function loadPayers(states) {
     const key = states.join(",");
     if (loadPayers.pending === key) return;
@@ -1339,6 +1370,12 @@
     if (t.dataset.npifind) return npiFind(t);
     if (t.dataset.npigo) return npiGo(t);
     if (t.dataset.npipick) return npiPick(t);
+    if (t.dataset.payerrecs) return payerRecs(t);
+    if (t.dataset.payerrecsAll) {
+      const rec = get("payers.recommendation") || {}, sel = get("payers.selected") || {};
+      (rec.results || []).forEach((r) => { if (!sel[r.key]) sel[r.key] = { name: r.name, group: "Recommended · " + r.type, states: [rec.inputs.state].filter(Boolean), stedi_payer_id: r.stedi_payer_id || "", in_network: "" }; });
+      set("payers.selected", sel); dirty = true; await saveNow(); render(true); return;
+    }
     if (t.dataset.innet) { const sel = get("payers.selected") || {}; if (sel[t.dataset.innet]) sel[t.dataset.innet].in_network = t.dataset.val; dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.unpayer) { const sel = get("payers.selected") || {}; delete sel[t.dataset.unpayer]; dirty = true; await saveNow(); render(true); return; }
     if (t.dataset.editEnroll) { enrollEdit[t.dataset.editEnroll] = true; render(true); return; }

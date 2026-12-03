@@ -315,7 +315,8 @@ EXTRA_COLS = {
     "cred_submissions": ["matched_records_selected", "practice_locations_selected", "practice_locations_other",
                          "cred_sold", "billing_contacts_json",  # unified intake: cred_sold '0' = host of a deal without Credentialing
                          "skipped_steps_json", "followups_json",  # Skip for now / outstanding required fields at submit
-                         "npi_review_json"],  # NPI Registry Yes/No confirmation + mismatch note
+                         "npi_review_json",  # NPI Registry Yes/No confirmation + mismatch note
+                         "payer_recs_json"],  # payer step: I know / Analyze top N + saved recommendation (public aggregate data only)
     "cred_locations": ["group_npi"],
     "cred_clarifications": ["records_json", "locations_json"],
     # Jotform "Provider Questionnaire - Onboarding" parity (provider home street is encrypted in cred_secure)

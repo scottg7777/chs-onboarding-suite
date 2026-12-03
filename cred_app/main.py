@@ -33,7 +33,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, npi_review, tasks as taskgen
+from . import baa, billing, db, exports, intake, lookups, matched_records as mrec, npi_review, payer_recs, tasks as taskgen
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
@@ -388,7 +388,8 @@ def load_answers(sub_id: int) -> tuple[dict, dict]:
         "payers": {"selected": {p["payer_key"]: {"name": p["payer_name"], "group": p["payer_group"] or "", "program": p["program"],
                                                  "states": [x for x in (p["states"] or "").split(",") if x],
                                                  "stedi_payer_id": p["stedi_payer_id"] or "", "in_network": p["in_network"] or ""} for p in pay},
-                   "other": g("payers_other"), "workers_comp": g("workers_comp_text")},
+                   "other": g("payers_other"), "workers_comp": g("workers_comp_text"),
+                   **payer_recs.parse(r.get("payer_recs_json"))},
         "matched_records_selected": mrec.parse_selected(r.get("matched_records_selected")),
         "practice_locations_selected": mrec.parse_location_selected(r.get("practice_locations_selected")),
         "practice_locations_other": r.get("practice_locations_other") or "",
@@ -517,6 +518,7 @@ def save_answers_db(row: dict, a: dict, step: int | None, *, actor: str = "syste
             role.update(first=s(role["first"], 80), last=s(role["last"], 80), email=s(role["email"], 254), phone=norm_phone(role["phone"]))
         cols["billing_contacts_json"] = json.dumps(bc)
     cols["npi_review_json"] = npi_review.dump_stored(a.get("npi_review"))
+    cols["payer_recs_json"] = payer_recs.dump(py)
     if step is not None:
         cols["current_step"] = step
     tm = lambda v: v if re.fullmatch(r"\d{2}:\d{2}", s(v, 5)) else ""
@@ -1208,6 +1210,33 @@ def payers_for_states(request: Request, token: str, states: str = ""):
     for st in [x for x in s(states, 200).upper().split(",") if x in PAYERS["states"]][:12]:
         out.append({"state": st, "name": STATE_NAMES.get(st, st), "groups": PAYERS["states"][st].get("groups", [])})
     return {"states": out, "meta": {k: v for k, v in (PAYERS.get("meta") or {}).items() if k in ("source", "generated_at")}}
+
+
+@app.post("/api/f/{token}/payer-recommendations")
+async def payer_recommendations(request: Request, token: str):
+    """Rank the top N payers for the practice's county + specialty from cached public aggregate data (no PHI)."""
+    limit(request, "wizard")
+    row = sub_by_token(request, token)
+    _need_editable(row)
+    body = await _json(request)
+    a, _ = load_answers(row["id"])
+    rc = recap_public(row["id"]) or {}
+    n = rc.get("payer_count") or body.get("n") or 10
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = 10
+    st = (((a.get("locations") or [{}]) or [{}])[0] or {}).get("state") or ""
+    res = payer_recs.analyze(a, n, state_catalog=PAYERS["states"].get(str(st).upper()[:2]), payer_index=PAYER_INDEX,
+                             county_from_zip=lookups.zip_lookup)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "Could not analyze payers for this location.")
+    save_answers_db(row, {"payers": {"mode": "analyze", "recommendation": res}}, None, actor="customer", allow_large_clear=True,
+                    reason="payer_recommendations")
+    audit(row["id"], "customer", "payer_recommendations", f"{res['inputs']['county']}, {res['inputs']['state']} · {len(res['results'])}")
+    out = public_state(_row(row["id"]), request)
+    out["recommendation"] = payer_recs.clean_stored(res)
+    return out
 
 
 @app.get("/api/f/{token}/payer-search")

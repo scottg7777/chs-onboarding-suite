@@ -91,7 +91,8 @@ CREATE INDEX IF NOT EXISTS ix_{P}pay_sub ON {P}_payments(submission_id)
 
 # Columns added after the first release (ALTER TABLE ... ADD COLUMN on existing databases; data is never rewritten).
 EXTRA_COLS = {
-    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT", "payment_terms_raw": "TEXT", "payer_count_source": "TEXT", "payer_count_lines_json": "TEXT", "payer_count_flag": "TEXT"},
+    "deal_recap": {"billing_home": "TEXT", "summary_bullets_json": "TEXT", "provider_count_source": "TEXT", "payment_terms_raw": "TEXT", "payer_count_source": "TEXT", "payer_count_lines_json": "TEXT", "payer_count_flag": "TEXT",
+                   "confirmed_ip": "TEXT"},  # set by recap-confirm in both apps (cred also adds it in milestone.ensure_schema)
     "payments": {"paid_cents": "INTEGER", "paid_option": "TEXT"},
     "billing": {"payment_option": "TEXT", "payment_option_at": "TEXT", "quick_pay_percent": "REAL", "quick_pay_deadline": "TEXT",
                 "quick_pay_cents": "INTEGER", "quick_pay_session": "TEXT", "quick_pay_paid_at": "TEXT",
