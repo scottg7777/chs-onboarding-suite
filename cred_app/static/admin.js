@@ -279,7 +279,7 @@
         case "publish": if (!confirm("Show the proposal recap and payment schedule to the customer in their form?")) return; await api("POST", `/cred/api/admin/submissions/${id}/recap/publish`, { published: true }); tab = "billing"; break;
         case "unpublish": await api("POST", `/cred/api/admin/submissions/${id}/recap/publish`, { published: false }); tab = "billing"; break;
         case "rebuild": if (!confirm("Rebuild the unpaid installments from the Qwilr terms? Paid installments are kept.")) return; await api("POST", `/cred/api/admin/submissions/${id}/schedule/rebuild`); tab = "billing"; break;
-        case "complete": { if (!confirm("Mark the initial credentialing project complete? This starts the monthly maintenance billing.")) return; const r = await api("POST", `/cred/api/admin/submissions/${id}/project-complete`, {}); alert(r.result || "Done"); tab = "billing"; break; }
+        case "complete": { if (!confirm("Mark the initial credentialing project complete? Monthly maintenance, if any, will be marked due as invoiced separately and is not charged through Stripe.")) return; const r = await api("POST", `/cred/api/admin/submissions/${id}/project-complete`, {}); alert(r.result || "Done"); tab = "billing"; break; }
         case "uncomplete": if (!confirm("Undo project complete?")) return; await api("POST", `/cred/api/admin/submissions/${id}/project-complete`, { undo: true }); tab = "billing"; break;
         default: return;
       }

@@ -99,7 +99,7 @@
   }
 
   /* Invoice & payment: first payment only (setup / initial installment per the signed Qwilr terms).
-     Monthly maintenance, RCM minimums and later installments are never shown here. */
+     Monthly maintenance, RCM fees and later installments are never shown here; those recurring fees are invoiced separately. */
   function paySection(S, o = {}) {
     const p = S.payments; if (!p) return "";
     if (p.billed_elsewhere) {
@@ -147,6 +147,7 @@
         <p class="hint">Skip if you don't want the early-pay discount. Your Continuant Healthcare Solutions team will send the invoice later.</p>`;
     }
     return `<div class="paybox" id="pay"><p class="eyebrow">Invoice &amp; payment</p><h2>Your first invoice</h2>
+      <p class="hint">This page is for one-time project fees only. Monthly maintenance and RCM fees, if any, are invoiced separately.</p>
       ${body}
       ${terms.length ? `<div class="terms open-terms"><p class="eyebrow">Payment terms for this invoice</p><ul>${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></div>` : ""}
     </div>`;

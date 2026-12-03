@@ -1,15 +1,17 @@
-"""Qwilr recap + payment schedule + Stripe (Checkout / Subscriptions) for the Credentialing Kickoff form.
+"""Qwilr recap + payment schedule + Stripe (one-time project fees only) for the Credentialing Kickoff form.
 
 The signed Qwilr proposal is the source of truth. The box pushes a recap per deal (POST /api/sync/deal-recap):
 executive summary, goals, start date, provider count, special notes, sold line items and the parsed payment terms.
 build_schedule() turns those into installments:
   - one-time fees split by the proposal's payment plan (e.g. 50% upon acceptance + 50% due in 90 days); with no plan,
-    100% is due immediately. The first installment is always due immediately.
-  - recurring (monthly maintenance) fees start only when the project is marked complete in admin (user rule), even
-    when the proposal names a fixed date (e.g. "six months after acceptance"); the discrepancy is recorded as a note.
-Stripe is optional: without STRIPE_SECRET_KEY nothing is called and the customer sees "payment setup coming soon".
-No Stripe object is created until a customer clicks Pay (Checkout Session) or an admin marks the project complete.
-Keys are read from the environment and never logged or returned.
+    100% is due immediately. The first installment is always due immediately. Later one-time installments stay on
+    the schedule and may be charged through Stripe.
+  - recurring (monthly maintenance, RCM percent-of-collections or monthly minimums) fees stay on the recap/schedule
+    as invoiced separately and are never charged through Stripe. They become due when the project is marked complete
+    in admin (user rule), even when the proposal names a fixed date; the discrepancy is recorded as a note.
+Stripe is optional and, when configured, only creates Checkout Sessions or Invoices for one-time project fees
+(the first invoice, later one-time installments, and the 5% quick-pay pay-in-full option). Without STRIPE_SECRET_KEY
+nothing is called and the customer sees "payment setup coming soon". Keys are never logged or returned.
 """
 from __future__ import annotations
 
@@ -46,6 +48,33 @@ def stripe_enabled() -> bool:
 def stripe_mode() -> str:
     k = stripe_secret()
     return "live" if "_live_" in k else "test" if "_test_" in k else "off"
+
+
+STRIPE_SEPARATE_MSG = (
+    "Monthly maintenance and RCM fees are invoiced separately and are not charged through Stripe."
+)
+
+
+def is_stripe_billable(kind: str | None) -> bool:
+    """Only one-time project fees (first invoice, later installments, quick-pay) go through Stripe."""
+    return (kind or "") == "one_time"
+
+
+def invoiced_separately_label(when: str | None) -> str:
+    """Prefixes a due-label with 'Invoiced separately' without doubling the phrase."""
+    when = (when or "").strip()
+    if when.lower().startswith("invoiced separately"):
+        return when
+    return f"Invoiced separately · {when}" if when else "Invoiced separately"
+
+
+def annotate_payment(p: dict) -> dict:
+    """Adds stripe_billable / invoiced_separately flags used by the admin recap and pay guards."""
+    out = dict(p)
+    billable = is_stripe_billable(out.get("kind"))
+    out["stripe_billable"] = billable
+    out["invoiced_separately"] = not billable
+    return out
 
 
 # --------------------------------------------------------------------------- schedule
@@ -452,8 +481,9 @@ def build_schedule(recap: dict, anchor: dt.date, today: dt.date, project_label: 
             notes.append(f"The proposal says: \"{str(start_rule.get('text') or start_rule.get('due'))[:200]}\". Per Continuant Healthcare Solutions policy, monthly maintenance "
                          "starts only when the initial project is marked complete, so the schedule uses project completion instead.")
         rows.append({"seq": len(rows) + 1, "kind": "maintenance", "label": maint_label, "amount_cents": monthly,
-                     "due_rule": "on_project_complete", "due_date": None, "due_label": maint_wait,
-                     "status": "waiting"})
+                     "due_rule": "on_project_complete", "due_date": None,
+                     "due_label": invoiced_separately_label(maint_wait),
+                     "status": "waiting", "invoiced_separately": True, "stripe_billable": False})
     if not rows:
         notes.append("No priced line items found in the proposal.")
     return rows, notes
@@ -587,8 +617,9 @@ def stripe_call(method: str, path: str, data: dict | None = None, idempotency_ke
 
 
 def checkout_one_time(pay: dict, practice: str, email: str | None, success_url: str, cancel_url: str, sub_id: int, app: str = "cred") -> dict:
-    """Checkout Session (mode=payment) for one installment. The card is saved (setup_future_usage) so the maintenance
-    subscription can start on it automatically when the project is complete."""
+    """Checkout Session (mode=payment) for one one-time project installment. Recurring fees are refused."""
+    if not is_stripe_billable(pay.get("kind") or "one_time"):
+        raise StripeError(STRIPE_SEPARATE_MSG)
     data = {"mode": "payment", "success_url": success_url, "cancel_url": cancel_url, "customer_creation": "always",
             "client_reference_id": f"{app}-{sub_id}-{pay['id']}",
             "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": pay["amount_cents"],
@@ -603,37 +634,19 @@ def checkout_one_time(pay: dict, practice: str, email: str | None, success_url: 
 
 def checkout_subscription(pay: dict, practice: str, email: str | None, success_url: str, cancel_url: str, sub_id: int,
                           customer_id: str | None = None, app: str = "cred") -> dict:
-    data = {"mode": "subscription", "success_url": success_url, "cancel_url": cancel_url, "client_reference_id": f"{app}-{sub_id}-{pay['id']}",
-            "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": pay["amount_cents"], "recurring": {"interval": "month"},
-                                                          "product_data": {"name": pay["label"][:120]}}}],
-            "subscription_data": {"description": f"{practice}: {pay['label']}"[:300],
-                                  "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"]}},
-            "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"], "kind": "maintenance"}}
-    if customer_id:
-        data["customer"] = customer_id
-    elif email:
-        data["customer_email"] = email
-    return stripe_call("POST", "/checkout/sessions", data, idempotency_key=f"{app}-cs-{sub_id}-{pay['id']}-{int(time.time() // 600)}")
+    """Disabled: recurring fees are invoiced separately and must not create a Stripe Checkout subscription."""
+    raise StripeError(STRIPE_SEPARATE_MSG)
 
 
 def start_subscription(pay: dict, practice: str, customer_id: str, payment_method: str | None, sub_id: int, app: str = "cred") -> dict:
-    """Starts monthly maintenance on the card saved at the first payment (off-session). Subscriptions need a Product id
-    for inline price_data, so one Product per form is created here."""
-    prod = stripe_call("POST", "/products", {"name": f"Continuant Healthcare Solutions monthly credentialing maintenance · {practice}"[:120],
-                                              "metadata": {"app": app, "submission_id": sub_id}}, idempotency_key=f"{app}-prod-{sub_id}-{pay['id']}")
-    data = {"customer": customer_id, "items": [{"price_data": {"currency": "usd", "product": prod["id"], "unit_amount": pay["amount_cents"],
-                                                                "recurring": {"interval": "month"}}}],
-            "description": f"{practice}: {pay['label']}"[:300], "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"]},
-            "payment_behavior": "allow_incomplete"}
-    if payment_method:
-        data["default_payment_method"] = payment_method
-    return stripe_call("POST", "/subscriptions", data, idempotency_key=f"{app}-sub-{sub_id}-{pay['id']}")
+    """Disabled: marking a project complete must not start a Stripe Subscription."""
+    raise StripeError(STRIPE_SEPARATE_MSG)
 
 
 def checkout_pay_in_full(rows: list[dict], qp: dict, practice: str, email: str | None, success_url: str, cancel_url: str,
                          sub_id: int, app: str = "cred", project_label: str = "Initial project") -> dict:
     """One Checkout Session for the whole one-time balance at the quick-pay discount. The webhook / return page marks
-    every listed one-time installment paid. Card saved for the later maintenance subscription, as with single payments."""
+    every listed one-time installment paid. Recurring fees are never included."""
     ids = ",".join(str(r["id"]) for r in rows)
     name = f"{project_label}: paid in full ({qp['percent']:g}% quick-pay discount)"
     md = {"app": app, "submission_id": sub_id, "kind": "pay_in_full", "payment_ids": ids, "expected_cents": qp["discounted_cents"],
@@ -694,7 +707,7 @@ def create_first_invoice(lines: list[dict], total_cents: int, practice: str, ema
         "customer": cust["id"], "currency": "usd", "collection_method": "send_invoice", "days_until_due": 0,
         "auto_advance": False, "pending_invoice_items_behavior": "exclude",
         "description": f"Continuant Healthcare Solutions · {practice} · {memo}"[:300],
-        "footer": "Continuant Healthcare Solutions. This invoice is for the initial setup / first payment in your signed agreement. Monthly fees, if any, are billed separately later.",
+        "footer": "Continuant Healthcare Solutions. This invoice is for the initial setup / first payment in your signed agreement. Monthly maintenance and RCM fees, if any, are invoiced separately and are not charged through Stripe.",
         "metadata": md,
     }, idempotency_key=f"inv-{app}-{sub_id}-{md.get('kind')}-{total_cents}-{int(time.time() // 600)}")
     iid = inv["id"]

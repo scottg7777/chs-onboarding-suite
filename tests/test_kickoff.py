@@ -49,6 +49,8 @@ def test_schedule_matches_qwilr_terms():
     assert rows[0]["due_date"] == "2026-12-01"                          # first payment due immediately
     assert rows[1]["due_date"] == "2027-02-28"                          # 90 days after signing (2026-11-30)
     assert rows[2]["due_date"] is None and rows[2]["due_rule"] == "on_project_complete"
+    assert rows[2]["invoiced_separately"] is True and rows[2]["stripe_billable"] is False
+    assert "Invoiced separately" in rows[2]["due_label"]
     assert any("six months" in n and "project is marked complete" in n for n in notes)   # discrepancy recorded
 
 
@@ -118,8 +120,9 @@ def test_recap_preview_publish_and_payments(form):
     if not st["payments"]["stripe_enabled"]:
         r = c.post(f"/api/f/{tok}/invoice/create", json={"kind": "first_payment"})
         assert r.status_code == 503 and "will be sent" in r.json()["detail"].lower()
-    # maintenance is not on the customer invoice and can't be paid before the project is complete
+    # maintenance is not on the customer invoice, is invoiced separately, and can't be paid through Stripe
     maint = [p for p in a.get(f"/cred/api/admin/submissions/{form['id']}").json()["billing"]["payments"] if p["kind"] == "maintenance"][0]
+    assert maint["invoiced_separately"] is True and maint["stripe_billable"] is False
     assert c.post(f"/api/f/{tok}/payments/{maint['id']}/checkout").status_code == 409
     # customer confirms the recap (yes/no)
     st = c.put(f"/api/f/{tok}/recap-confirm", json={"confirmed": "N", "correction": "We have 3 providers now."}).json()
@@ -135,11 +138,15 @@ def test_recap_preview_publish_and_payments(form):
     r = a.post(f"/cred/api/admin/submissions/{form['id']}/project-complete", json={}).json()
     m = [p for p in r["payments"] if p["kind"] == "maintenance"][0]
     assert m["status"] == "due" and r["billing"]["project_completed_at"]
+    assert m["invoiced_separately"] is True and not m.get("stripe_subscription_id")
+    assert "invoiced separately" in (r.get("result") or "").lower()
+    assert c.post(f"/api/f/{tok}/payments/{m['id']}/checkout").status_code == 409
     pays = s.get("/api/sync/payments", params={"deal_id": form["deal"]}).json()
     assert pays["project_completed_at"] and [p["status"] for p in pays["payments"]] == ["paid", "scheduled", "due"]
     assert pays["recap_confirmed"] == "N"
     r = a.post(f"/cred/api/admin/submissions/{form['id']}/project-complete", json={"undo": True}).json()
-    assert [p for p in r["payments"] if p["kind"] == "maintenance"][0]["status"] == "waiting"
+    undone = [p for p in r["payments"] if p["kind"] == "maintenance"][0]
+    assert undone["status"] == "waiting" and undone["invoiced_separately"] is True
 
 
 @pytest.mark.skipif(not WH, reason="needs STRIPE_WEBHOOK_SECRET_FOR_TESTS (local server only)")

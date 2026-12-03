@@ -2889,7 +2889,7 @@ from shared import kickoff as _kick  # noqa: E402
 
 KB = _kick.Kickoff("cred", db, "cred_submissions", audit, now, iso, today_local,
                    project_label="Initial credentialing project", maint_label="Monthly credentialing maintenance",
-                   maint_wait="Starts when your credentialing project is complete", product="Credentialing Kickoff")
+                   maint_wait="Invoiced separately · starts when your credentialing project is complete", product="Credentialing Kickoff")
 
 
 def _sub_for_deal(deal_id: int | None, hs_id: str) -> int | None:

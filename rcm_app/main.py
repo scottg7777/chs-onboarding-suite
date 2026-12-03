@@ -1275,7 +1275,7 @@ def admin_sync_status(request: Request):
 # Same shared implementation as the Credentialing Kickoff (shared/kickoff.py); tables rcm_deal_recap / rcm_payments / rcm_billing.
 KB = _kick.Kickoff("rcm", db, "rcm_submissions", audit, now, iso, today_local,
                    project_label="Initial RCM setup", maint_label="Monthly RCM service fee",
-                   maint_wait="Starts when your RCM setup is complete (go-live)", product="RCM Onboarding")
+                   maint_wait="Invoiced separately · starts when your RCM setup is complete (go-live)", product="RCM Onboarding")
 
 
 def _row(sub_id: int) -> dict | None:

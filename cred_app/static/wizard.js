@@ -690,7 +690,7 @@
     16() {
       const pay = (S.milestone && S.milestone.payment) || {};
       return `${editBanner()}${eb(16)}<h1>First payment</h1>
-        ${note("This invoice is only the setup and initial charges from your signed agreement — not monthly fees or later installments.")}
+        ${note("This invoice is only the setup and initial charges from your signed agreement — not monthly fees or later installments. Monthly maintenance and RCM fees, if any, are invoiced separately.")}
         ${paySection()}
         ${pay.status === "skipped" ? `<div class="callout">You chose to skip payment for now. Your Continuant Healthcare Solutions team will send the invoice later.</div>` : ""}`;
     },

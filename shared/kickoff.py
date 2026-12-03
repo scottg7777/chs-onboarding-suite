@@ -137,7 +137,7 @@ class Kickoff:
             if p["status"] == "scheduled" and p["due_date"] and p["due_date"] <= today:
                 p["status"] = "due"
             p["amount"] = money(p["amount_cents"])
-            out.append(p)
+            out.append(billing.annotate_payment(p))
         return out
 
     def anchor(self, rc: dict) -> dt.date:
@@ -191,7 +191,10 @@ class Kickoff:
                     paid_kinds.remove((r["kind"], r["amount_cents"]))
                     continue
                 if r["kind"] == "maintenance" and bill.get("project_completed_at"):
-                    r["status"], r["due_date"], r["due_label"] = "due", bill["project_completed_at"][:10], "Starts now: your project is complete"
+                    r["status"], r["due_date"], r["due_label"] = (
+                        "due", bill["project_completed_at"][:10],
+                        billing.invoiced_separately_label("starts now (project complete)"),
+                    )
                 ex = open_rows.pop((r["kind"], r["seq"]), None)
                 if ex:
                     conn.execute(f"UPDATE {T} SET label = ?, amount_cents = ?, due_rule = ?, due_date = ?, due_label = ?, status = ?, updated_at = ? "
@@ -412,8 +415,8 @@ class Kickoff:
 
     # ------------------------------------------------------------------ Stripe results
     def session_paid(self, cs: dict, via: str) -> bool:
-        """Marks what a completed Checkout Session paid for: one installment, all one-time installments (pay in full with the
-        quick-pay discount) or the maintenance subscription. Idempotent."""
+        """Marks what a completed Checkout Session paid for: one one-time installment, or all one-time installments
+        (pay in full with the quick-pay discount). Recurring/subscription sessions are ignored. Idempotent."""
         md = cs.get("metadata") or {}
         try:
             sid = int(md.get("submission_id"))
@@ -462,11 +465,10 @@ class Kickoff:
         p = self.db.one(f"SELECT * FROM {T} WHERE id = ? AND submission_id = ?", (pid, sid))
         if not p:
             return False
-        if cs.get("mode") == "subscription":
-            if cs.get("status") != "complete":
-                return False
-            self.db.execute(f"UPDATE {T} SET status = 'active', stripe_subscription_id = ?, stripe_session_id = ?, paid_at = COALESCE(paid_at, ?), "
-                            "paid_via = ?, updated_at = ? WHERE id = ?", (cs.get("subscription"), cs.get("id"), t, via, t, pid))
+        if cs.get("mode") == "subscription" or md.get("kind") == "maintenance" or (p and p.get("kind") != "one_time"):
+            # Recurring fees are invoiced separately; never mark them paid/active from Stripe.
+            self.audit(sid, "stripe", "subscription_ignored", f"payment {pid} via {via}: invoiced separately")
+            return False
         else:
             if cs.get("payment_status") != "paid":
                 return False
@@ -758,17 +760,13 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
             raise HTTPException(404, "Invoice not found.")
         if p["status"] in ("paid", "active"):
             raise HTTPException(409, "This invoice is already paid. Thank you!")
-        if p["kind"] == "maintenance" and p["status"] != "due":
-            raise HTTPException(409, "Monthly maintenance starts when your initial project is complete.")
+        if not billing.is_stripe_billable(p.get("kind")):
+            raise HTTPException(409, billing.STRIPE_SEPARATE_MSG)
         if not billing.stripe_enabled():
             raise HTTPException(503, "Online payment is coming soon. Your Continuant Healthcare Solutions team will send payment instructions.")
         ok, cancel = pay_urls(request)
-        bill = K.bill(row["id"])
         try:
-            if p["kind"] == "maintenance":
-                cs = billing.checkout_subscription(p, H.practice(row), H.email(row), ok, cancel, row["id"], bill.get("stripe_customer_id"), app=K.app)
-            else:
-                cs = billing.checkout_one_time(p, H.practice(row), H.email(row), ok, cancel, row["id"], app=K.app)
+            cs = billing.checkout_one_time(p, H.practice(row), H.email(row), ok, cancel, row["id"], app=K.app)
         except billing.StripeError as exc:
             K.audit(row["id"], "customer", "checkout_failed", str(exc)[:120])
             raise HTTPException(502, "We couldn't open the payment page right now. Please try again in a few minutes.")
@@ -947,39 +945,31 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
 
     @app.post("/api/admin/submissions/{sub_id}/project-complete")
     async def admin_project_complete(request: Request, sub_id: int):
-        """Marks the initial project complete, which starts monthly maintenance (Stripe subscription on the saved card, or a
-        'Start monthly plan' Checkout in the customer's form)."""
+        """Marks the initial project complete. Monthly maintenance / RCM fees become due on the schedule as
+        invoiced separately; this never creates a Stripe subscription, invoice, or charge."""
         H.require_admin(request)
-        r = H.sub(sub_id)
+        H.sub(sub_id)
         b = await H.json(request)
         undo = b.get("undo") in (True, 1, "1")
         t = K.iso(K.now())
         T = K.t("payments")
         maint = K.db.one(f"SELECT * FROM {T} WHERE submission_id = ? AND kind = 'maintenance' ORDER BY id LIMIT 1", (sub_id,))
         if undo:
-            if maint and maint["status"] == "active" and maint["paid_via"] != "offline":
-                raise HTTPException(409, "Maintenance is already active in Stripe; cancel the subscription in Stripe first.")
+            if maint and maint.get("stripe_subscription_id") and maint["paid_via"] not in ("offline", None, ""):
+                raise HTTPException(409, "A leftover Stripe subscription is on file for this maintenance row; cancel it in Stripe first.")
             K.billing_upsert(sub_id, project_completed_at=None, project_completed_by=None)
             if maint:
                 K.db.execute(f"UPDATE {T} SET status = 'waiting', due_date = NULL, due_label = ?, paid_at = NULL, paid_via = NULL, updated_at = ? WHERE id = ?",
-                             (K.maint_wait, t, maint["id"]))
+                             (billing.invoiced_separately_label(K.maint_wait), t, maint["id"]))
             K.audit(sub_id, "admin", "project_complete_undone")
             return K.billing_admin(sub_id)
         K.billing_upsert(sub_id, project_completed_at=t, project_completed_by=_s(b.get("by"), 60) or "admin")
         result = "no maintenance in the proposal"
         if maint and maint["status"] in ("waiting", "due"):
-            K.db.execute(f"UPDATE {T} SET status = 'due', due_date = ?, due_label = ?, updated_at = ? WHERE id = ?",
-                         (K.today().isoformat(), "Starts now: your project is complete", t, maint["id"]))
-            result = "maintenance due: customer can start it from the form"
-            bill = K.bill(sub_id)
-            if billing.stripe_enabled() and bill.get("stripe_customer_id"):
-                try:
-                    sub = billing.start_subscription(dict(maint), H.practice(r), bill["stripe_customer_id"], bill.get("stripe_payment_method"), sub_id, app=K.app)
-                    K.db.execute(f"UPDATE {T} SET status = 'active', stripe_subscription_id = ?, paid_at = ?, paid_via = 'stripe_subscription', "
-                                 "note = ?, updated_at = ? WHERE id = ?", (sub.get("id"), t, f"Stripe subscription {sub.get('status')}", t, maint["id"]))
-                    result = f"maintenance subscription started ({sub.get('status')})"
-                except billing.StripeError as exc:
-                    result = f"maintenance due; automatic start failed ({str(exc)[:80]}), customer can start it from the form"
+            K.db.execute(f"UPDATE {T} SET status = 'due', due_date = ?, due_label = ?, note = ?, updated_at = ? WHERE id = ?",
+                         (K.today().isoformat(), billing.invoiced_separately_label("starts now (project complete)"),
+                          billing.STRIPE_SEPARATE_MSG, t, maint["id"]))
+            result = "maintenance is invoiced separately (not charged through Stripe)"
         K.audit(sub_id, "admin", "project_complete", result)
         return dict(K.billing_admin(sub_id), result=result)
 

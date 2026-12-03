@@ -33,7 +33,7 @@
     const fp = b.first_payment;
     if (fp) {
       const flines = (fp.lines || []).map((x) => `${x.name}: ${x.amount}`).join(" · ");
-      h += `<div class="callout"><b>Customer first invoice</b> (setup / initial payment only; monthly fees and later installments are hidden from the customer):
+      h += `<div class="callout"><b>Customer first invoice</b> (setup / initial payment only; monthly and RCM fees are invoiced separately and hidden from the customer, along with later installments):
         ${fp.ambiguous ? '<span class="pill bad">Terms need review — amount was not guessed</span> ' : ""}
         ${fp.reason === "no_setup_due" ? "No setup or initial payment due." : `Due now <b>${esc(fp.due_now)}</b> of setup ${esc(fp.setup)}${fp.percent && fp.percent < 100 ? " (" + esc(fp.percent) + "% up front)" : ""}.`}
         ${flines ? `<div class="rule">${esc(flines)}</div>` : ""}
@@ -47,15 +47,15 @@
     }
     h += `<div class="toolbar mt"><h3 class="grow">Payment schedule</h3><span class="spacer"></span>
       ${bill.project_completed_at ? `<span class="pill ok">Project complete ${md(bill.project_completed_at)}</span><button class="btn btn-ghost btn-small" data-kact="uncomplete" type="button">Undo complete</button>`
-        : '<button class="btn btn-teal btn-small" data-kact="complete" type="button">Mark project complete (starts maintenance)</button>'}
+        : '<button class="btn btn-teal btn-small" data-kact="complete" type="button">Mark project complete</button>'}
       <button class="btn btn-ghost btn-small" data-kact="rebuild" type="button">Rebuild from Qwilr terms</button></div>`;
     h += pays.length ? `<div class="tablewrap"><table class="tasks"><thead><tr><th>#</th><th>Installment</th><th>Amount</th><th>Due</th><th>Status</th><th>Paid</th><th>Stripe</th><th></th></tr></thead><tbody>${pays.map((p) => `
       <tr><td>${p.seq}</td><td>${esc(p.label)}<div class="rule">${esc(p.due_rule || "")}${p.note ? " · " + esc(p.note) : ""}</div></td><td>${esc(p.amount)}${p.kind === "maintenance" ? "/mo" : ""}${p.paid_cents != null && p.paid_cents !== p.amount_cents ? `<div class="rule">paid ${cents(p.paid_cents)}</div>` : ""}</td>
-      <td>${p.due_date ? md(p.due_date) : esc(p.due_label || "")}</td><td><span class="pill ${st[p.status] || ""}">${esc(p.status)}</span></td><td>${p.paid_at ? local(p.paid_at) + " · " + esc(p.paid_via || "") + (p.paid_option === "quick_pay_full" ? " · quick-pay" : "") : "—"}</td>
-      <td class="rule">${esc(p.stripe_subscription_id || p.stripe_payment_intent || (p.stripe_session_id ? "checkout started" : ""))}</td>
+      <td>${p.due_date ? md(p.due_date) : esc(p.due_label || "")}</td><td><span class="pill ${st[p.status] || ""}">${esc(p.status)}</span>${p.invoiced_separately ? ' <span class="pill">invoiced separately</span>' : ""}</td><td>${p.paid_at ? local(p.paid_at) + " · " + esc(p.paid_via || "") + (p.paid_option === "quick_pay_full" ? " · quick-pay" : "") : "—"}</td>
+      <td class="rule">${esc(p.invoiced_separately ? "invoiced separately (not Stripe)" : (p.stripe_subscription_id || p.stripe_payment_intent || (p.stripe_session_id ? "checkout started" : "")))}</td>
       <td>${["paid", "active"].includes(p.status) ? (p.paid_via === "offline" ? `<button class="btn-link" data-kunpaid="${p.id}" type="button">Undo</button>` : "") : `<button class="btn btn-ghost btn-small" data-kmarkpaid="${p.id}" type="button">Mark paid (offline)</button>`}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">No installments.</p>';
     if ((r.schedule_notes || []).length) h += `<div class="callout"><b>Schedule notes</b><ul>${r.schedule_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
-    h += `<p class="hint">The customer invoice is the first payment only (per the signed Qwilr terms). The full schedule below is for the team. Monthly fees, if any, are not invoiced on the customer page.</p>`;
+    h += `<p class="hint">Stripe charges only one-time project fees (the first invoice, later one-time installments, and the quick-pay discount). Monthly maintenance and RCM fees stay on this schedule as invoiced separately and are never charged through Stripe. The customer page shows the first payment only.</p>`;
     return h;
   }
 
@@ -68,7 +68,7 @@
       case "publish": if (!confirm("Show the proposal recap and payment schedule to the customer in their form?")) return true; ctx.done(await ctx.api("POST", `${A}/recap/publish`, { published: true })); return true;
       case "unpublish": ctx.done(await ctx.api("POST", `${A}/recap/publish`, { published: false })); return true;
       case "rebuild": if (!confirm("Rebuild the unpaid installments from the Qwilr terms? Paid installments are kept.")) return true; ctx.done(await ctx.api("POST", `${A}/schedule/rebuild`)); return true;
-      case "complete": { if (!confirm("Mark the initial project complete? This starts the monthly billing.")) return true; const r = await ctx.api("POST", `${A}/project-complete`, {}); alert(r.result || "Done"); ctx.done(r); return true; }
+      case "complete": { if (!confirm("Mark the initial project complete? Monthly maintenance and RCM fees, if any, will be marked due on this schedule as invoiced separately — they are not charged through Stripe.")) return true; const r = await ctx.api("POST", `${A}/project-complete`, {}); alert(r.result || "Done"); ctx.done(r); return true; }
       case "uncomplete": if (!confirm("Undo project complete?")) return true; ctx.done(await ctx.api("POST", `${A}/project-complete`, { undo: true })); return true;
       case "qpaid": { const note = prompt("Record that the customer paid the whole one-time balance at the quick-pay discount outside Stripe. Optional note:", ""); if (note === null) return true; ctx.done(await ctx.api("POST", `${A}/quick-pay/mark-paid`, { note })); return true; }
       default: return false;

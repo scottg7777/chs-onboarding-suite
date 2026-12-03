@@ -87,17 +87,18 @@ the SQLite file name are unchanged, so existing links keep working.
   `pending_cw_onboarding.py --push-recap [GMAIL_ID|DEAL_ID] [--publish auto|yes|no]` (auto = visible to the customer only when
   the Qwilr page shows the proposal accepted; otherwise an admin-only preview).
 - **Schedule rules**: first installment due immediately; the rest per the Qwilr payment plan from the signing date (e.g. 50%
-  now + 50% in 90 days); with no plan, 100% now. Monthly maintenance starts only when an admin clicks **Mark project complete**
-  (a proposal date like "six months after acceptance" is recorded as a schedule note). Unpaid rows are updated in place on
-  re-push (stable ids); once anything is paid the schedule is locked unless an admin clicks Rebuild (paid rows are kept).
-- **Stripe** (optional, server-side REST, no SDK): `STRIPE_SECRET_KEY` (sk_test_… works), `STRIPE_WEBHOOK_SECRET`,
-  `STRIPE_PUBLISHABLE_KEY` (reserved). Pay → Stripe Checkout (mode=payment, inline price_data, card saved for later with
-  `setup_future_usage=off_session`), opened in a new tab; the form token is never sent to Stripe. Return page
-  `/cred/pay/return?session_id=` confirms the session with Stripe; webhook `/cred/api/stripe/webhook` (events:
-  checkout.session.completed / async_payment_succeeded, customer.subscription.updated / deleted, invoice.paid /
-  payment_failed) is signature-verified and idempotent. Mark project complete → starts a monthly Subscription on the saved
-  card (creates one Product), or offers "Start monthly plan" (Checkout, mode=subscription). Admin can record offline payments.
-  Without a key, nothing calls Stripe and the customer sees "Online payment setup is coming soon".
+  now + 50% in 90 days); with no plan, 100% now. Monthly maintenance / RCM fees stay on the schedule as **invoiced separately**
+  and become due when an admin clicks **Mark project complete** (a proposal date like "six months after acceptance" is recorded
+  as a schedule note). They are never charged through Stripe. Unpaid rows are updated in place on re-push (stable ids); once
+  anything is paid the schedule is locked unless an admin clicks Rebuild (paid rows are kept).
+- **Stripe** (optional, server-side REST, no SDK; **one-time project fees only**): `STRIPE_SECRET_KEY` (sk_test_… works),
+  `STRIPE_WEBHOOK_SECRET`, `STRIPE_PUBLISHABLE_KEY` (reserved). Stripe is used for the first invoice, later one-time
+  installments, and the 5% quick-pay discount. Monthly maintenance, RCM percent-of-collections, monthly minimums, and
+  subscriptions are not created or charged through Stripe. Pay → Stripe Invoice (test mode) or Checkout (mode=payment);
+  the form token is never sent to Stripe. Return page `/cred/pay/return?session_id=` confirms a Checkout session; webhook
+  `/cred/api/stripe/webhook` (events: checkout.session.completed / async_payment_succeeded, invoice.paid / payment_failed)
+  is signature-verified and idempotent. Mark project complete does **not** start a Stripe Subscription. Admin can record
+  offline payments. Without a key, nothing calls Stripe and the customer sees "Online payment setup is coming soon".
 - Admin: "Recap & payments" tab (recap, terms, schedule/status, publish/hide, rebuild, mark paid offline, mark project complete).
 - Tests: `BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/test_kickoff.py` (synthetic; the webhook test runs
   when `STRIPE_WEBHOOK_SECRET_FOR_TESTS` equals the local server's `STRIPE_WEBHOOK_SECRET`).
@@ -139,7 +140,7 @@ to CHS in compact headers so it does not overflow on mobile.
 
 
 ## First invoice (setup / initial payment only) (2026-12-01)
-The customer Invoice & payment section shows **only the first payment due** from the signed Qwilr proposal (qty>0 setup / implementation / project lines, plus any upfront installment the terms define). Monthly maintenance, RCM percent-of-collections or minimum fees, and later installments are not shown to the customer (they remain on the admin Recap & payments tab).
+The customer Invoice & payment section shows **only the first payment due** from the signed Qwilr proposal (qty>0 setup / implementation / project lines, plus any upfront installment the terms define). Monthly maintenance, RCM percent-of-collections or minimum fees, and later installments are not shown to the customer (they remain on the admin Recap & payments tab as **invoiced separately** for recurring fees; later one-time installments stay on the team schedule and may still be charged through Stripe).
 - **Math**: `cred_app.billing.first_payment()` classifies qty>0 line items (a "per month" / collections line is treated as recurring even if a parser tagged it one-time). 50% up front / 50% later → the first invoice is the upfront half, itemized. "Due upon signature" (or due upon receipt with no plan) → the full setup fee. A 25–30% MSA deposit range with no proposal-specific plan is **flagged, not guessed**. Quick-pay (5% off the full setup / project fee within 10 business days) is offered only when the terms include that clause, and only on the project fee, never on monthly fees.
 - **Stripe Invoice** (preferred over Checkout): the Pay button creates a Stripe Invoice (customer + invoice items for the setup lines, due upon receipt / `days_until_due=0`, hosted invoice URL). We never call `/invoices/:id/send` (no email from this app). Webhook `invoice.paid` marks the first installment paid in the suite. Invoices are created **only in Stripe test mode**. If `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` are unset, or only a live key is present, the customer sees **"Invoice will be sent"** and no Pay button. To enable: set a **test** `STRIPE_SECRET_KEY` (`sk_test_…`) and `STRIPE_WEBHOOK_SECRET` on the Render service, and register `https://<host>/cred/api/stripe/webhook` (or `/rcm/api/stripe/webhook`) for `invoice.paid`, `invoice.payment_succeeded`, plus the existing Checkout events. Turn off "Email invoices to customers" in the Stripe Dashboard if you do not want Stripe itself to email on finalize. Never set a live key until you are ready for real customer invoices.
 - Box pull: `/workspace/customer-sat/suite_payments.py --pull` writes `pending_cw_onboarding.first_invoice_*` and a `first_invoice_paid` project checklist item. The Render webhook cannot reach `customers.db`.
