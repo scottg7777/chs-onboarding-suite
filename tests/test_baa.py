@@ -100,7 +100,7 @@ def test_sign_countersign_pdfs_and_reset():
         tok = _tok(out)
         st = c.get(f"/cred/api/f/{tok}").json()
         ids = [s["id"] for s in st["intake"]["sections"]]
-        assert ids[:3] == [10, 16, 15] and ids.index(15) < ids.index(11) and ids.index(15) < ids.index(1)  # BAA after the payment gate, before remaining identity and products
+        assert ids[:4] == [10, 16, 7, 15] and ids.index(15) < ids.index(11) and ids.index(15) < ids.index(1)  # payer step 3 (t380u), then BAA after the payment gate, before remaining identity and products
         assert st["baa"]["status"] == "not_started" and st["errors"]["baa.signed"] and "baa.signed" in st["errors_by_step"]["15"]
         pv = c.get(f"/cred/api/f/{tok}/baa").json()
         assert pv["ready"] is False and any("address" in m for m in pv["missing"])

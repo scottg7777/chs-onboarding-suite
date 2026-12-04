@@ -95,7 +95,7 @@ def test_section_order_and_no_auto_confirm_on_get():
         c = httpx.Client(base_url=BASE, timeout=60)
         st = c.get(f"/cred/api/f/{tok}").json()
         ids = [s["id"] for s in st["intake"]["sections"] if s["id"] != 15]
-        assert ids[:6] == [10, 16, 11, 12, 13, 14]
+        assert [i for i in ids if i != 15][:7] == [10, 16, 7, 11, 12, 13, 14]
         assert st["milestone"]["customer_confirmed"] is False
         assert st["milestone"]["purchase_confirmed"] is False
         # Existing identity answers count toward the gate but do not stamp confirmation on GET.

@@ -98,8 +98,8 @@ def test_multi_product_deal_gets_one_link_ordered_phases_and_no_duplicate_questi
         im = st["intake"]
         ids = [s["id"] for s in im["sections"] if s["id"] != 15]          # 15 = BAA (when a BAA template is loaded): tests/test_baa.py
         phases = [s["phase"] for s in im["sections"] if s["id"] != 15]
-        assert ids[:6] == [10, 16, 11, 12, 13, 14]                       # purchase + identity basics + first payment, then remaining identity
-        prod = [s["phase"] for s in im["sections"] if s["phase"] in ("consulting", "credentialing", "rcm")]
+        assert [i for i in ids if i != 15][:7] == [10, 16, 7, 11, 12, 13, 14]                       # purchase + identity basics + first payment, then remaining identity
+        prod = [s["phase"] for s in im["sections"] if s["phase"] in ("consulting", "credentialing", "rcm") and s["id"] != 7]  # 7 = payers, shown as step 3 (t380u)
         assert prod == sorted(prod, key=["consulting", "credentialing", "rcm"].index)   # consulting -> cred -> rcm
         full = [s["id"] for s in im["sections"]]
         if 15 in full:

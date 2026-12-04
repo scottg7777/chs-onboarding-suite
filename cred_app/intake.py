@@ -85,7 +85,8 @@ SECTIONS = {
     7: ("credentialing", "Insurance plans (payers)"),
     31: ("rcm", "Billing setup"), 32: ("rcm", "Systems access"), 33: ("rcm", "Billing processes"), 34: ("rcm", "Payers for billing"),
 }
-CRED_ORDER = [1, 4, 7, 2, 3, 5, 6]      # credentialing keeps its easiest-first order
+CRED_ORDER = [1, 4, 7, 2, 3, 5, 6]      # standalone credentialing form order (payers already 3rd)
+PAYER_STEP = 7                          # unified intake: payer selection is shown as step 3 (after identity basics + first payment)
 VALID_STEPS = set(SECTIONS) | {0, 8, 9}
 
 # ------------------------------------------------------------------ field map (docs/intake_field_map.md is generated from this)
@@ -188,11 +189,13 @@ def baa_on() -> bool:
 def section_order(it: dict) -> list[int]:
     # Early milestone first: identity basics + first payment. The BAA follows the official-customer
     # gate (it is filled from identity basics) and comes before remaining identity and any product section.
-    out = [10, 16] + ([15] if baa_on() else []) + [11, 12, 13, 14]
+    # Payer selection (7) is step 3 when credentialing is sold: its only hard dependency is the practice state,
+    # which identity basics (10) collects with the primary clinic address. Ids are unchanged, so saved current_step resumes.
+    out = [10, 16] + ([PAYER_STEP] if it.get("sold_credentialing") else []) + ([15] if baa_on() else []) + [11, 12, 13, 14]
     if it.get("sold_consulting"):
         out.append(21)
     if it.get("sold_credentialing"):
-        out += CRED_ORDER
+        out += [s for s in CRED_ORDER if s != PAYER_STEP]
     if it.get("sold_rcm"):
         out += [31, 32, 33, 34]
         if not it.get("sold_credentialing"):
