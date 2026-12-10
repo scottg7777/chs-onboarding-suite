@@ -170,3 +170,16 @@ Also in the admin API (list/detail), `GET /api/sync/projects`, `POST /api/sync/p
 New sync-token endpoint: `PATCH /api/sync/projects/{id}` body `{"fields": {...}}` — merge-only, same validation and change log as the grid (actor `sync:project-update`).
 
 Follow-up (user t472u): the "# Providers" column is labelled **Qwilr # Providers** and is filled from the signed Qwilr provider count. "# Payers" is the Qwilr payer count, using the top of a band ("up to 15 payers" = 15). First Pmt treats the RCM Implementation fee as part of the one-time project fees.
+
+## Project tier (user t483u, 2026-12-10)
+
+Every HubSpot Closed/Won deal gets a grid project (no small-deal filter; Tebra-SPIF-only and closed-lost deals are still ignored) and every project carries one **Tier**, a read-only column right after **TCV $**:
+
+| Tier | Rule (first match wins) |
+|---|---|
+| **Platinum** | TCV $10,000 or more, any product mix (Platinum wins even when RCM was sold) |
+| **Gold** | TCV $5,000 to $9,999, **or** any deal where RCM was sold (RCM = 'rcm' in the project's products) |
+| **Silver** | TCV under $5,000 and no RCM |
+
+TCV for the grid is the signed Qwilr value (one-time + 12 x monthly) when a signed Qwilr exists, otherwise the HubSpot deal TCV. An unknown TCV with no RCM leaves the tier blank until a TCV is saved.
+Implementation: `suite_projects.project_tier` (idempotent ALTER at start-up), derived by `projects.tier_of(tcv_cents, products)` on add, load and every PATCH (grid or sync token) when TCV or products change; it is audited like any edit and cannot be set directly (400). `ensure_schema()` also runs `retier_all()`, which tags rows that predate the column. Exposed in the admin list/detail, `GET /api/sync/projects`, the CSV export, the grid column (sortable, search) and a **Tier** filter (All / Platinum / Gold / Silver / No tier yet). Tests: `tests/test_project_tier.py`.

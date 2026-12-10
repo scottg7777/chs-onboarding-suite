@@ -143,6 +143,8 @@ the SQLite file name are unchanged, so existing links keep working.
 ## Onboarding flow v2 and the Projects grid (2026-12-09)
 Five customer steps (confirm purchase, identity & group info, payers up to the purchased count, first payment, project created), then project tasks. Creates the official project (cred_app/projects.py), queues team notifications and a QuickBooks record, files project email by +proj-<id> tag, and adds the staff Projects grid at /cred/admin/projects. Details, payload shapes and config keys: docs/onboarding_flow_v2.md. Rollback: ONBOARDING_FLOW=v1.
 
+**Project tier (2026-12-10, user t483u):** every Closed/Won deal gets a grid project, tagged Platinum (TCV >= $10,000, any mix), Gold (TCV $5,000-$9,999, or any RCM sold) or Silver (< $5,000, no RCM). Read-only, derived Tier column + filter on the grid; see docs/onboarding_flow_v2.md.
+
 ## Brand
 
 `suite/static/brand/` holds the brand layer used by every page (`/`, `/admin`, `/rcm/...`, `/cred/...`, the payment page):

@@ -53,3 +53,6 @@ table.pg-grid{border-collapse:separate;border-spacing:0;font-size:13px;min-width
 /* money / count columns (user t471u): right-aligned like a spreadsheet */
 #grid td[data-k="provider_count"], #grid td[data-k="payer_count"], #grid td[data-k="tcv_cents"], #grid td[data-k="project_cents"],
 #grid td[data-k="first_pmt_cents"], #grid td[data-k="mrr_est_cents"] { text-align: right; font-variant-numeric: tabular-nums; }
+.pg-grid .pill.tier-platinum{background:#e8eef7;color:#1d3a6b;border:1px solid #b9c8e0}
+.pg-grid .pill.tier-gold{background:#fff4d6;color:#7a5200;border:1px solid #f2c879}
+.pg-grid .pill.tier-silver{background:#eef0f2;color:#4a5560;border:1px solid #cfd5da}

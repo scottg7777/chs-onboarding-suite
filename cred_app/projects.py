@@ -120,6 +120,13 @@ MONEY_SCHEMA = (("provider_count", "INTEGER"), ("payer_count", "INTEGER"), ("tcv
 # Customer Signed Date (user t477u): the customer's own Qwilr acceptance, Pacific date (YYYY-MM-DD). NULL = unknown.
 SIGNED_SCHEMA = (("customer_signed_date", "TEXT"),)
 SIGNED_FIELDS = ("customer_signed_date",)
+# Project tier (user t483u, 2026-12-10): every HubSpot Closed/Won deal gets a project, and every project one tier. Derived, never typed:
+# Platinum = TCV >= $10,000 (any product mix, RCM or not); Gold = TCV $5,000 to $9,999 OR any RCM sold; Silver = TCV under $5,000 and no RCM.
+# NULL tier = TCV unknown and no RCM, so it cannot be tiered yet (it is tagged as soon as a TCV is saved).
+TIER_SCHEMA = (("project_tier", "TEXT"),)
+TIERS = ("Platinum", "Gold", "Silver")
+PLATINUM_MIN_CENTS = 1_000_000
+GOLD_MIN_CENTS = 500_000
 COUNT_FIELDS = ("provider_count", "payer_count")
 MONEY_FIELDS = ("tcv_cents", "project_cents", "first_pmt_cents", "mrr_est_cents")
 EDITABLE = ("practice_name", "legal_name", "status", "products", "deal_id", "hubspot_deal_id",
@@ -130,7 +137,7 @@ GRID_COLUMNS = ("id", "project_code", "practice_name", "products", "status", "ae
                 "consulting_lead", "credentialing_lead", "rcm_lead", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
                 "contact_name", "contact_email", "contact_phone", "kickoff_date", "target_go_live", "eta",
                 "first_payment_status", "deal_id", "hubspot_deal_id", "legal_name", "notes", "created_at", "updated_at", "updated_by") \
-    + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS
+    + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier",)
 DATE_FIELDS = ("kickoff_date", "target_go_live", "eta") + SIGNED_FIELDS
 EMAIL_FIELDS = ("ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email", "contact_email")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[A-Za-z]{2,}$")
@@ -149,6 +156,32 @@ def _s(v: Any, n: int = 300) -> str:
     return str(v if v is not None else "").strip()[:n]
 
 
+def tier_of(tcv_cents: Any, products: Any) -> str | None:
+    """Platinum / Gold / Silver from the project's TCV (cents) and products (RCM sold = 'rcm' in products). Platinum wins over RCM."""
+    rcm = "rcm" in _products_list(products)
+    try:
+        tcv = None if tcv_cents in (None, "") else int(tcv_cents)
+    except (TypeError, ValueError):
+        tcv = None
+    if tcv is not None and tcv >= PLATINUM_MIN_CENTS:
+        return "Platinum"
+    if rcm or (tcv is not None and tcv >= GOLD_MIN_CENTS):
+        return "Gold"
+    return "Silver" if tcv is not None else None
+
+
+def retier_all(actor: str = "system:tier") -> int:
+    """Tags every live project whose stored tier differs from the rule (idempotent; does not touch updated_at). Returns rows changed."""
+    n = 0
+    for r in db.all("SELECT id, tcv_cents, products, project_tier FROM suite_projects WHERE deleted_at IS NULL"):
+        new = tier_of(r["tcv_cents"], r["products"])
+        if new != r["project_tier"]:
+            db.execute("UPDATE suite_projects SET project_tier = ? WHERE id = ?", (new, r["id"]))
+            audit(r["id"], actor, "edit", "project_tier", r["project_tier"], new)
+            n += 1
+    return n
+
+
 def ensure_schema() -> None:
     with db.tx() as c:
         c.executescript(re.sub(r"--[^\n]*", "", SCHEMA))
@@ -163,7 +196,7 @@ def ensure_schema() -> None:
             if col not in have:
                 c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
         have = {r[1] for r in c.execute("PRAGMA table_info(suite_projects)").fetchall()}
-        for col, typ in MONEY_SCHEMA + SIGNED_SCHEMA:
+        for col, typ in MONEY_SCHEMA + SIGNED_SCHEMA + TIER_SCHEMA:
             if col not in have:
                 c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
         have = {r[1] for r in c.execute("PRAGMA table_info(suite_project_notifications)").fetchall()}
@@ -172,6 +205,7 @@ def ensure_schema() -> None:
         for col in ("reply_to", "message_id"):
             if col not in have:
                 c.execute(f"ALTER TABLE suite_project_notifications ADD COLUMN {col} TEXT")
+    retier_all()        # tags rows created before the tier existed (or whose TCV / products changed outside patch / add)
 
 
 # ------------------------------------------------------------------ config
@@ -834,6 +868,10 @@ def patch(pid: int, fields: dict, actor: str, if_updated_at: str | None = None, 
         ov = row.get(col)
         if (ov if ov is not None else "") != (nv if nv is not None else "") or col in changes:
             changes[col] = (ov, nv)      # overrides a value the same write tried to set on an unsold product
+    # t483u: the tier follows TCV and products (Platinum >= $10k; Gold $5k-$9,999 or RCM; Silver otherwise), never edited directly
+    new_tier = tier_of(final.get("tcv_cents"), final.get("products"))
+    if new_tier != row.get("project_tier"):
+        changes["project_tier"] = (row.get("project_tier"), new_tier)
     if not changes:
         return row
     t = iso()
@@ -879,6 +917,7 @@ def add(fields: dict, actor: str, source: str = "grid", precleaned: bool = False
     t = iso()
     clean.update(created_at=t, created_by=_s(actor, 80), updated_at=t, updated_by=_s(actor, 80), source=_s(source, 40) or "grid")
     clean.update(manager_rules(_products_list(clean.get("products")), clean))
+    clean["project_tier"] = tier_of(clean.get("tcv_cents"), clean.get("products"))
     for p in PRODUCTS:
         if _s(clean.get(f"{p}_lead")):
             st = match_staff(clean[f"{p}_lead"])
@@ -1077,7 +1116,7 @@ def sync_feed() -> list[dict]:
             "consulting_lead", "consulting_lead_assigned_at", "credentialing_lead", "credentialing_lead_assigned_at",
             "rcm_lead", "rcm_lead_assigned_at", "consulting_lead_assigned_by", "credentialing_lead_assigned_by", "rcm_lead_assigned_by",
             "consulting_lead_verified", "credentialing_lead_verified", "rcm_lead_verified", "kickoff_date", "target_go_live", "eta", "first_payment_status", "is_test",
-            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + tuple(MANAGER_COL.values())
+            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier",) + tuple(MANAGER_COL.values())
     return [dict({k: r.get(k) for k in keep}, leads_needed=leads_needed(r), cc_address=cc_address(r["id"])) for r in rows]
 
 

@@ -9,7 +9,7 @@
     ["project_code", "Project", { ro: true, w: 80 }], ["customer_signed_date", "Customer Signed Date", { kind: "date", w: 110 }],
     ["practice_name", "Practice"], ["products", "Products", { kind: "products" }],
     ["provider_count", "Qwilr # Providers", { kind: "int", num: true }], ["payer_count", "# Payers", { kind: "int", num: true }],
-    ["tcv_cents", "TCV $", { kind: "money", num: true }],
+    ["tcv_cents", "TCV $", { kind: "money", num: true }], ["project_tier", "Tier", { ro: true, kind: "tier", w: 90 }],
     ["status", "Status", { kind: "status" }], ["leads_needed", "Leads needed", { ro: true, kind: "leads" }],
     ["ae_name", "AE"], ["ae_email", "AE email"], ["consulting_lead", "Consulting Lead"], ["credentialing_lead", "Credentialing Lead"],
     ["rcm_lead", "RCM Lead"], ["lead_info", "Lead assigned by", { ro: true }], ["pm_email", "Project Manager"],
@@ -44,6 +44,7 @@
     const o = c[2] || {};
     if (o.kind === "leads") return (v || []).length ? (v || []).map((p) => `<span class="pill warn">${esc(p)}</span>`).join(" ") : '<span class="pill ok">assigned</span>';
     if (o.kind === "ts") return esc(fmtTs(v));
+    if (o.kind === "tier") return v ? `<span class="pill tier-${esc(String(v).toLowerCase())}">${esc(v)}</span>` : "";
     if (o.kind === "money") {
       if (v === null || v === undefined || v === "") return "";
       const d = Number(v) / 100;
@@ -63,8 +64,8 @@
     (META.statuses || []).forEach((x) => s.insertAdjacentHTML("beforeend", `<option>${esc(x)}</option>`));
   }
   function visible() {
-    const q = $("#q").value.trim().toLowerCase(), st = $("#f-status").value, pr = $("#f-product").value, test = $("#f-test").checked;
-    let rows = ROWS.filter((r) => (test || !r.is_test) && (!st || r.status === st)
+    const q = $("#q").value.trim().toLowerCase(), st = $("#f-status").value, pr = $("#f-product").value, tr = $("#f-tier").value, test = $("#f-test").checked;
+    let rows = ROWS.filter((r) => (test || !r.is_test) && (!st || r.status === st) && (!tr || (tr === "__none" ? !r.project_tier : r.project_tier === tr))
       && (!pr || (pr === "__leads" ? (r.leads_needed || []).length : String(r.products || "").split(",").includes(pr)))
       && (!q || COLS.some(([k]) => String(Array.isArray(r[k]) ? r[k].join(" ") : r[k] ?? "").toLowerCase().includes(q))));
     rows = rows.slice().sort((a, b) => {
@@ -180,7 +181,7 @@
     const k = th.dataset.sort; if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = 1; }
     paint();
   });
-  ["#q", "#f-status", "#f-product", "#f-test"].forEach((s) => $(s).addEventListener("input", paint));
+  ["#q", "#f-status", "#f-product", "#f-tier", "#f-test"].forEach((s) => $(s).addEventListener("input", paint));
 
   // ---------------------------------------------------------------- add / delete
   $("#add").addEventListener("click", async () => {
