@@ -128,10 +128,10 @@ def test_full_v2_flow_creates_project_notification_quickbooks_and_email_repo(inb
         r = ns[0]["recipients"]
         assert r["ae"] == "alex.ae@example.com"
         assert {k: r[k] for k in ("project_manager", "consulting_manager", "credential_manager", "rcm_manager")} == {
-            "project_manager": "scottg@continuant.com", "consulting_manager": "scottg@continuant.com",
+            "project_manager": "scottg@continuant.com", "consulting_manager": "kim@drcred.com",   # Scott t477u
             "credential_manager": "lindsay@drcred.com", "rcm_manager": "brigette@drcred.com"}
         b = ns[0]["body"]
-        assert "Consulting: Scott Graham <scottg@continuant.com>, Consulting Manager. Current Lead: NOT ASSIGNED" in b
+        assert "Consulting: Kim Evans <kim@drcred.com>, Consulting Manager. Current Lead: NOT ASSIGNED" in b   # Scott t477u
         assert "Credentialing: Lindsay Pauly <lindsay@drcred.com>, Credentialing Manager." in b
         assert "RCM: Brigette Caldwell <brigette@drcred.com>, RCM Manager. Current Lead: NOT ASSIGNED" in b
         assert "FIRST LINE ONLY" in b and ns[0]["subject"].startswith(f"[{pj['project_code']}] ")
@@ -139,14 +139,15 @@ def test_full_v2_flow_creates_project_notification_quickbooks_and_email_repo(inb
         assert f"projects-test+proj-{pid}@example.com" in ns[0]["body"]
         # delivery restriction (Scott only): every message is addressed to Scott; the others are listed as "would have gone to"
         ms = ns[0]["messages"]
-        assert ns[0]["mail_restriction"]["allowlist"] == ["scottg@continuant.com"] and len(ms) == 4
+        assert ns[0]["mail_restriction"]["allowlist"] == ["scottg@continuant.com"] and len(ms) == 5   # + Kim, Consulting Manager (Scott t477u)
         assert all(m["to"] == ["scottg@continuant.com"] for m in ms)
         by = {m["intended"]["email"]: m for m in ms}
         assert "No reply is needed" in by["alex.ae@example.com"]["body"] and "HOW TO ASSIGN" not in by["alex.ae@example.com"]["body"]
         assert "ACTION NEEDED: you are the Credentialing Manager" in by["lindsay@drcred.com"]["body"] and "own the Credentialing Lead" in by["lindsay@drcred.com"]["body"]
         assert "ACTION NEEDED: you are the RCM Manager" in by["brigette@drcred.com"]["body"]
         assert "Would have gone to: Lindsay Pauly <lindsay@drcred.com> (Credentialing Manager)" in by["lindsay@drcred.com"]["body"]
-        assert by["scottg@continuant.com"]["held_back"] == [] and "Project Manager and Consulting Manager" in by["scottg@continuant.com"]["role"]
+        assert "kim@drcred.com" in by and "Consulting Manager" in by["kim@drcred.com"]["role"]   # Scott t477u
+        assert "Project Manager" in by["scottg@continuant.com"]["role"]
         assert s.post("/api/sync/project-notifications/ack", json={"ids": [ns[0]["id"]], "delivered_by": "test"}).json()["acknowledged"] == 1
         # Step 7 QuickBooks (automatic): customer, invoice per installment, recurring template; nothing paid yet (skipped)
         mine = lambda: {x["item_key"]: x for x in s.get("/api/sync/qb/pending", params={"include_blocked": 1, "include_test": 1}).json()["items"] if x["project_id"] == pid}

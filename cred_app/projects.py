@@ -60,7 +60,8 @@ CONFIG_KEYS = {
 # The inbox moves to projects@drcred.com later: set project_email_inbox (grid Settings) or PROJECT_EMAIL_INBOX; nothing else changes.
 CONFIG_DEFAULTS = {
     "project_notify_pm": "scottg@continuant.com", "project_notify_pm_name": "Scott Graham",
-    "project_notify_consulting_manager": "scottg@continuant.com", "project_notify_consulting_manager_name": "Scott Graham",
+    # Scott t477u (2026-12-10): Kim Evans is the default Consulting Manager for consulting deals.
+    "project_notify_consulting_manager": "kim@drcred.com", "project_notify_consulting_manager_name": "Kim Evans",
     "project_notify_cred_manager": "lindsay@drcred.com", "project_notify_cred_manager_name": "Lindsay Pauly",
     "project_notify_rcm_manager": "brigette@drcred.com", "project_notify_rcm_manager_name": "Brigette Caldwell",
     "project_email_inbox": "scott.graham@drcred.com",
@@ -116,18 +117,21 @@ CREATE INDEX IF NOT EXISTS ix_spm_project ON suite_project_messages(project_id);
 # Grid money / count columns (user t471u). Money is stored as integer cents; counts as integers. NULL = blank.
 MONEY_SCHEMA = (("provider_count", "INTEGER"), ("payer_count", "INTEGER"), ("tcv_cents", "INTEGER"),
                 ("project_cents", "INTEGER"), ("first_pmt_cents", "INTEGER"), ("mrr_est_cents", "INTEGER"))
+# Customer Signed Date (user t477u): the customer's own Qwilr acceptance, Pacific date (YYYY-MM-DD). NULL = unknown.
+SIGNED_SCHEMA = (("customer_signed_date", "TEXT"),)
+SIGNED_FIELDS = ("customer_signed_date",)
 COUNT_FIELDS = ("provider_count", "payer_count")
 MONEY_FIELDS = ("tcv_cents", "project_cents", "first_pmt_cents", "mrr_est_cents")
 EDITABLE = ("practice_name", "legal_name", "status", "products", "deal_id", "hubspot_deal_id",
             "ae_name", "ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
             "consulting_lead", "credentialing_lead", "rcm_lead", "contact_name", "contact_email", "contact_phone",
-            "kickoff_date", "target_go_live", "eta", "notes") + COUNT_FIELDS + MONEY_FIELDS
+            "kickoff_date", "target_go_live", "eta", "notes") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS
 GRID_COLUMNS = ("id", "project_code", "practice_name", "products", "status", "ae_name", "ae_email",
                 "consulting_lead", "credentialing_lead", "rcm_lead", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
                 "contact_name", "contact_email", "contact_phone", "kickoff_date", "target_go_live", "eta",
                 "first_payment_status", "deal_id", "hubspot_deal_id", "legal_name", "notes", "created_at", "updated_at", "updated_by") \
-    + COUNT_FIELDS + MONEY_FIELDS
-DATE_FIELDS = ("kickoff_date", "target_go_live", "eta")
+    + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS
+DATE_FIELDS = ("kickoff_date", "target_go_live", "eta") + SIGNED_FIELDS
 EMAIL_FIELDS = ("ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email", "contact_email")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[A-Za-z]{2,}$")
 
@@ -159,7 +163,7 @@ def ensure_schema() -> None:
             if col not in have:
                 c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
         have = {r[1] for r in c.execute("PRAGMA table_info(suite_projects)").fetchall()}
-        for col, typ in MONEY_SCHEMA:
+        for col, typ in MONEY_SCHEMA + SIGNED_SCHEMA:
             if col not in have:
                 c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
         have = {r[1] for r in c.execute("PRAGMA table_info(suite_project_notifications)").fetchall()}
@@ -265,6 +269,37 @@ def staff_list() -> list[dict]:
         if e and (n.lower(), e) not in seen:
             seen.add((n.lower(), e)); out.append({"name": n, "email": e})
     return out
+
+
+MANAGER_COL = {"consulting": "consulting_manager_email", "credentialing": "cred_manager_email", "rcm": "rcm_manager_email"}
+MANAGER_SETTING = {"consulting": "project_notify_consulting_manager", "credentialing": "project_notify_cred_manager",
+                   "rcm": "project_notify_rcm_manager"}
+
+
+def manager_rules(products: list[str], given: dict, current: dict | None = None) -> dict:
+    """Scott t477u: a product's manager column is filled only when that product was sold; Consulting Manager defaults to Kim.
+    given = cleaned fields of this write; current = the stored row (None for a new row). Returns the manager columns to set.
+    Existing values on sold products are kept; nothing is cleared except a manager whose product is not sold."""
+    out = {}
+    for p, col in MANAGER_COL.items():
+        cur = _s((current or {}).get(col))
+        val = _s(given[col]) if col in given else cur
+        if p not in products:
+            if val or col in given:
+                out[col] = None
+            continue
+        if not val and not (current is not None and col in given):
+            # blank default: new rows, and rows whose products were just changed to include this product
+            default = recipient(MANAGER_SETTING[p])
+            if default and (current is None or "products" in given):
+                out[col] = default
+    # keep a clear (None) when the write itself supplied a value for an unsold product, so that value is not stored
+    return {k: v for k, v in out.items() if _s((current or {}).get(k)) != _s(v) or (v is None and _s(given.get(k)))}
+
+
+def _products_list(v) -> list[str]:
+    have = {x.strip().lower() for x in (v or "").split(",") if x.strip()}
+    return [p for p in PRODUCTS if p in have]
 
 
 def match_staff(text: str) -> dict | None:
@@ -447,14 +482,13 @@ def create_official(it: dict, actor: str = "system") -> dict | None:
         "legal_name": ident["legal_name"], "deal_id": it.get("deal_id"), "hubspot_deal_id": it.get("hubspot_deal_id"),
         "products": ",".join(ps), "status": "New",
         "ae_name": _s(it.get("ae_name"), 200), "ae_email": _s(it.get("ae_email"), 200),
-        "pm_email": recipient("project_notify_pm"), "consulting_manager_email": recipient("project_notify_consulting_manager"),
-        "cred_manager_email": recipient("project_notify_cred_manager"),
-        "rcm_manager_email": recipient("project_notify_rcm_manager"),
+        "pm_email": recipient("project_notify_pm"),
         "contact_name": ident["contact_name"], "contact_email": ident["contact_email"], "contact_phone": ident["contact_phone"],
         "first_payment_status": pay["label"], "first_payment_cents": pay["first_cents"],
         "is_test": 1 if it.get("is_test") else 0, "source": "onboarding_gate",
         "created_at": t, "created_by": actor, "updated_at": t, "updated_by": actor,
     }
+    vals.update({k: v for k, v in manager_rules(ps, {}).items() if v})
     orphan = _loaded_for(it)
     if orphan:
         # A project that staff loaded from the deal list (no intake yet) is adopted instead of creating a duplicate.
@@ -792,6 +826,14 @@ def patch(pid: int, fields: dict, actor: str, if_updated_at: str | None = None, 
         ov = row.get(k)
         if (ov if ov is not None else "") != (nv if nv is not None else ""):
             changes[k] = (ov, nv)
+    # Scott t477u: manager columns only when that product was sold (consulting -> Kim by default)
+    final = dict(row)
+    for k, (_ov, nv) in changes.items():
+        final[k] = nv
+    for col, nv in manager_rules(_products_list(final.get("products")), dict(fields), row).items():
+        ov = row.get(col)
+        if (ov if ov is not None else "") != (nv if nv is not None else "") or col in changes:
+            changes[col] = (ov, nv)      # overrides a value the same write tried to set on an unsold product
     if not changes:
         return row
     t = iso()
@@ -836,6 +878,7 @@ def add(fields: dict, actor: str, source: str = "grid", precleaned: bool = False
     clean["status"] = clean["status"] or "New"
     t = iso()
     clean.update(created_at=t, created_by=_s(actor, 80), updated_at=t, updated_by=_s(actor, 80), source=_s(source, 40) or "grid")
+    clean.update(manager_rules(_products_list(clean.get("products")), clean))
     for p in PRODUCTS:
         if _s(clean.get(f"{p}_lead")):
             st = match_staff(clean[f"{p}_lead"])
@@ -1034,7 +1077,7 @@ def sync_feed() -> list[dict]:
             "consulting_lead", "consulting_lead_assigned_at", "credentialing_lead", "credentialing_lead_assigned_at",
             "rcm_lead", "rcm_lead_assigned_at", "consulting_lead_assigned_by", "credentialing_lead_assigned_by", "rcm_lead_assigned_by",
             "consulting_lead_verified", "credentialing_lead_verified", "rcm_lead_verified", "kickoff_date", "target_go_live", "eta", "first_payment_status", "is_test",
-            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS
+            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + tuple(MANAGER_COL.values())
     return [dict({k: r.get(k) for k in keep}, leads_needed=leads_needed(r), cc_address=cc_address(r["id"])) for r in rows]
 
 

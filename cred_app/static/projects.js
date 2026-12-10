@@ -6,7 +6,8 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const COLS = [
-    ["project_code", "Project", { ro: true, w: 80 }], ["practice_name", "Practice"], ["products", "Products", { kind: "products" }],
+    ["project_code", "Project", { ro: true, w: 80 }], ["customer_signed_date", "Customer Signed Date", { kind: "date", w: 110 }],
+    ["practice_name", "Practice"], ["products", "Products", { kind: "products" }],
     ["provider_count", "Qwilr # Providers", { kind: "int", num: true }], ["payer_count", "# Payers", { kind: "int", num: true }],
     ["tcv_cents", "TCV $", { kind: "money", num: true }],
     ["status", "Status", { kind: "status" }], ["leads_needed", "Leads needed", { ro: true, kind: "leads" }],
