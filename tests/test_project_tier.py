@@ -100,3 +100,18 @@ def test_default_grid_view_is_platinum_and_gold():
     js = httpx.get(f"{BASE}/cred/static/projects.js", timeout=30).text
     assert 'tr === "__pg"' in js and "No action required" in js
 
+
+
+def test_counts_accept_na_text_and_keep_numbers():
+    adm, s = _admin(), _sync()
+    p = adm.post("/cred/api/admin/projects", json={"fields": {"practice_name": "Synthetic NA Clinic", "products": "consulting"}}, headers=STAFF).json()
+    try:
+        r = s.patch(f"/api/sync/projects/{p['id']}", json={"fields": {"provider_count": "N/A", "payer_count": "n/a"}})
+        assert r.status_code == 200 and r.json()["provider_count"] == "N/A" and r.json()["payer_count"] == "N/A"
+        r = s.patch(f"/api/sync/projects/{p['id']}", json={"fields": {"provider_count": "3"}})
+        assert r.json()["provider_count"] == 3 and r.json()["payer_count"] == "N/A"
+        assert s.patch(f"/api/sync/projects/{p['id']}", json={"fields": {"payer_count": "two"}}).status_code == 400
+        feed = next(x for x in s.get("/api/sync/projects").json()["projects"] if x["id"] == p["id"])
+        assert feed["payer_count"] == "N/A" and feed["provider_count"] == 3
+    finally:
+        adm.delete(f"/cred/api/admin/projects/{p['id']}", params={"confirm": "DELETE"}, headers=STAFF)

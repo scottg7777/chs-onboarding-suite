@@ -813,6 +813,9 @@ def _clean_number(field: str, v: Any) -> int | None:
         raise GridError(f"{field}: enter a number.")
     raw = re.sub(r"[$,\s]", "", str(v))
     if field in COUNT_FIELDS:
+        # Scott 2026-12-10: consulting-only projects with no provider / payer count show "N/A" (stored as the text 'N/A' in the INTEGER column).
+        if raw.upper() in ("N/A", "NA"):
+            return "N/A"
         if not re.fullmatch(r"\d{1,6}(?:\.0+)?", raw):
             raise GridError(f"{field}: enter a whole number (0 or more).")
         return int(float(raw))

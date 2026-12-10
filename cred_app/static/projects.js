@@ -51,7 +51,7 @@
       const d = Number(v) / 100;
       return esc(d.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: d % 1 ? 2 : 0, maximumFractionDigits: 2 }));
     }
-    if (o.kind === "int") return v === null || v === undefined || v === "" ? "" : esc(Number(v).toLocaleString("en-US"));
+    if (o.kind === "int") return v === null || v === undefined || v === "" ? "" : (String(v).toUpperCase() === "N/A" ? "N/A" : esc(Number(v).toLocaleString("en-US")));
     return esc(v ?? "");
   }
 
