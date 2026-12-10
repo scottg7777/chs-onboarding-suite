@@ -64,3 +64,39 @@ def test_loaded_rows_are_tiered_and_rcm_gold_below_platinum():
     finally:
         for i in [c["id"] for c in r.json().get("created", [])]:
             adm.delete(f"/cred/api/admin/projects/{i}", params={"confirm": "DELETE"}, headers=STAFF)
+
+def test_commission_tier_rules():
+    from cred_app.projects import tier_of
+    assert tier_of(70_000, "commission") == "Commission" and tier_of(None, "commission") == "Commission"
+    assert tier_of(2_000_000, "commission") == "Commission"                    # commission-only wins over any TCV
+    assert tier_of(70_000, "commission,credentialing") == "Silver"             # a SPIF bundled with other services is tiered normally
+    assert tier_of(1_200_000, "commission,rcm") == "Platinum" and tier_of(10_000, "commission,rcm") == "Gold"
+
+
+def test_commission_project_has_no_managers_leads_or_tasks_and_follows_tier():
+    import random
+    adm, s = _admin(), _sync()
+    r = s.post("/api/sync/projects/load", json={"projects": [{"practice_name": "Synthetic SPIF Clinic", "products": "spiff", "tcv_cents": "700",
+         "consulting_manager_email": "kim@example.com", "hubspot_deal_id": str(960_000_000_000 + random.randint(0, 99_999_999))}], "dry_run": False})
+    assert r.status_code == 200, r.text
+    pid = r.json()["created"][0]["id"]
+    try:
+        row = next(x for x in adm.get("/cred/api/admin/projects").json()["rows"] if x["id"] == pid)
+        assert row["products"] == "commission" and row["project_tier"] == "Commission" and row["status"] == "No action required"
+        assert row["leads_needed"] == [] and not row["consulting_manager_email"] and not row["cred_manager_email"] and not row["rcm_manager_email"]
+        # becomes a real deal (credentialing added): tiered by TCV, resources needed again, status back to New
+        u = s.patch(f"/api/sync/projects/{pid}", json={"fields": {"products": "commission,credentialing"}})
+        assert u.status_code == 200 and u.json()["products"] == "credentialing" and u.json()["project_tier"] == "Silver"
+        assert u.json()["status"] == "New" and u.json()["leads_needed"] == ["credentialing"] and u.json()["cred_manager_email"]
+    finally:
+        adm.delete(f"/cred/api/admin/projects/{pid}", params={"confirm": "DELETE"}, headers=STAFF)
+
+
+def test_default_grid_view_is_platinum_and_gold():
+    import httpx
+    from tests.test_onboarding_v2 import BASE
+    html = httpx.get(f"{BASE}/cred/static/projects.html", timeout=30).text
+    assert '<option value="__pg" selected>Platinum + Gold (default)</option>' in html and 'value="Commission"' in html
+    js = httpx.get(f"{BASE}/cred/static/projects.js", timeout=30).text
+    assert 'tr === "__pg"' in js and "No action required" in js
+

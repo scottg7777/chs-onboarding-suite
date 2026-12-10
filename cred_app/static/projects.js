@@ -40,8 +40,9 @@
   function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add("hidden"), 3500); }
   const fmtTs = (v) => { if (!v) return ""; const d = new Date(v); return isNaN(d) ? String(v) : d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }); };
   const LEAD_LABEL = { consulting: "Consulting", credentialing: "Credentialing", rcm: "RCM" };
-  function show(v, c) {
+  function show(v, c, row) {
     const o = c[2] || {};
+    if (o.kind === "leads" && row && row.project_tier === "Commission") return '<span class="pill tier-commission">No action required</span>';
     if (o.kind === "leads") return (v || []).length ? (v || []).map((p) => `<span class="pill warn">${esc(p)}</span>`).join(" ") : '<span class="pill ok">assigned</span>';
     if (o.kind === "ts") return esc(fmtTs(v));
     if (o.kind === "tier") return v ? `<span class="pill tier-${esc(String(v).toLowerCase())}">${esc(v)}</span>` : "";
@@ -65,7 +66,7 @@
   }
   function visible() {
     const q = $("#q").value.trim().toLowerCase(), st = $("#f-status").value, pr = $("#f-product").value, tr = $("#f-tier").value, test = $("#f-test").checked;
-    let rows = ROWS.filter((r) => (test || !r.is_test) && (!st || r.status === st) && (!tr || (tr === "__none" ? !r.project_tier : r.project_tier === tr))
+    let rows = ROWS.filter((r) => (test || !r.is_test) && (!st || r.status === st) && (!tr || (tr === "__none" ? !r.project_tier : tr === "__pg" ? (!r.project_tier || r.project_tier === "Platinum" || r.project_tier === "Gold") : r.project_tier === tr))
       && (!pr || (pr === "__leads" ? (r.leads_needed || []).length : String(r.products || "").split(",").includes(pr)))
       && (!q || COLS.some(([k]) => String(Array.isArray(r[k]) ? r[k].join(" ") : r[k] ?? "").toLowerCase().includes(q))));
     rows = rows.slice().sort((a, b) => {
@@ -80,7 +81,7 @@
     const rows = visible();
     $("#gbody").innerHTML = rows.map((r, i) => `<tr data-id="${r.id}" class="${r.is_test ? "is-test" : ""}"><td class="rn" title="${r.is_test ? "test row" : ""}">${i + 1}</td>${COLS.map((c) => {
       const ro = (c[2] || {}).ro || !(META.editable || []).includes(c[0]);
-      return `<td data-k="${c[0]}" class="${ro ? "ro" : "ed"}" tabindex="-1"><span class="cv">${show(r[c[0]], c)}</span></td>`;
+      return `<td data-k="${c[0]}" class="${ro ? "ro" : "ed"}" tabindex="-1"><span class="cv">${show(r[c[0]], c, r)}</span></td>`;
     }).join("")}<td class="act"><button type="button" data-open="${r.id}" title="Open details">📂</button><button type="button" data-del="${r.id}" title="Delete row">🗑</button></td></tr>`).join("")
       || `<tr><td class="rn"></td><td colspan="${COLS.length + 1}"><span class="cv">No projects match. Projects are created automatically when a customer finishes onboarding steps 1-4, or add one with + Add row.</span></td></tr>`;
     $("#count").textContent = `${rows.length} of ${ROWS.filter((r) => $("#f-test").checked || !r.is_test).length} projects`;
@@ -145,9 +146,9 @@
         if (e.status === 409) { await load(); return; }
       } finally { td.classList.remove("saving"); }
       const tr = td.parentElement;
-      COLS.forEach((c) => { const x = tr.querySelector(`td[data-k="${c[0]}"]`); if (x && x !== td || (x === td && !x.classList.contains("err"))) x.innerHTML = `<span class="cv">${show(r[c[0]], c)}</span>`; });
+      COLS.forEach((c) => { const x = tr.querySelector(`td[data-k="${c[0]}"]`); if (x && x !== td || (x === td && !x.classList.contains("err"))) x.innerHTML = `<span class="cv">${show(r[c[0]], c, r)}</span>`; });
     } else {
-      td.innerHTML = `<span class="cv">${show(r[k], COLS.find((c) => c[0] === k))}</span>`;
+      td.innerHTML = `<span class="cv">${show(r[k], COLS.find((c) => c[0] === k), r)}</span>`;
     }
     select(td);
     if (move) moveSel(move);

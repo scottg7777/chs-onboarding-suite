@@ -38,7 +38,7 @@ ROLE_KEYS = {"project_manager": ("project_notify_pm", "pm_email"),
              "rcm_manager": ("project_notify_rcm_manager", "rcm_manager_email")}
 ROLE_LABEL = {"ae": "Account Executive", "project_manager": "Project Manager", "consulting_manager": "Consulting Manager",
               "credential_manager": "Credentialing Manager", "rcm_manager": "RCM Manager"}
-STATUSES = ["New", "Leads assigned", "Kickoff scheduled", "In progress", "On hold", "Complete", "Cancelled"]
+STATUSES = ["New", "Leads assigned", "Kickoff scheduled", "In progress", "On hold", "Complete", "Cancelled", "No action required"]
 
 # setting key -> (env var, label)
 CONFIG_KEYS = {
@@ -124,7 +124,12 @@ SIGNED_FIELDS = ("customer_signed_date",)
 # Platinum = TCV >= $10,000 (any product mix, RCM or not); Gold = TCV $5,000 to $9,999 OR any RCM sold; Silver = TCV under $5,000 and no RCM.
 # NULL tier = TCV unknown and no RCM, so it cannot be tiered yet (it is tagged as soon as a TCV is saved).
 TIER_SCHEMA = (("project_tier", "TEXT"),)
-TIERS = ("Platinum", "Gold", "Silver")
+# Commission (user t484u, 2026-12-10): deals that need no resources assigned (Tebra SPIF / SPIFF only). They are logged with products = "commission",
+# take precedence over the TCV tiers, get no Leads / managers / tasks / template work and show "No action required". A SPIF bundled with other
+# services is NOT commission: the products are the real ones and the deal is tiered normally.
+TIERS = ("Platinum", "Gold", "Silver", "Commission")
+COMMISSION = "commission"
+NO_ACTION_STATUS = "No action required"
 PLATINUM_MIN_CENTS = 1_000_000
 GOLD_MIN_CENTS = 500_000
 COUNT_FIELDS = ("provider_count", "payer_count")
@@ -158,7 +163,10 @@ def _s(v: Any, n: int = 300) -> str:
 
 def tier_of(tcv_cents: Any, products: Any) -> str | None:
     """Platinum / Gold / Silver from the project's TCV (cents) and products (RCM sold = 'rcm' in products). Platinum wins over RCM."""
-    rcm = "rcm" in _products_list(products)
+    raw = {x.strip().lower() for x in str(products or "").split(",") if x.strip()}
+    if COMMISSION in raw and not any(p in raw for p in PRODUCTS):
+        return "Commission"                                  # commission-only wins over any TCV
+    rcm = "rcm" in raw
     try:
         tcv = None if tcv_cents in (None, "") else int(tcv_cents)
     except (TypeError, ValueError):
@@ -831,11 +839,11 @@ def _clean(field: str, v: Any) -> Any:
         raise GridError("Unknown status.")
     if field == "products":
         ps = [p.strip().lower() for p in re.split(r"[,\s]+", v) if p.strip()]
-        ps = [{"cred": "credentialing", "billing": "rcm"}.get(p, p) for p in ps]
-        bad = [p for p in ps if p not in PRODUCTS]
+        ps = [{"cred": "credentialing", "billing": "rcm", "spif": COMMISSION, "spiff": COMMISSION}.get(p, p) for p in ps]
+        bad = [p for p in ps if p not in PRODUCTS and p != COMMISSION]
         if bad:
-            raise GridError("Products must be consulting, credentialing and/or rcm.")
-        v = ",".join(p for p in PRODUCTS if p in ps)
+            raise GridError("Products must be consulting, credentialing and/or rcm (or commission for a SPIF-only deal).")
+        v = ",".join(p for p in PRODUCTS if p in ps) or (COMMISSION if COMMISSION in ps else "")   # commission only stands alone; bundled with real products it is dropped
     return v
 
 
@@ -872,6 +880,11 @@ def patch(pid: int, fields: dict, actor: str, if_updated_at: str | None = None, 
     new_tier = tier_of(final.get("tcv_cents"), final.get("products"))
     if new_tier != row.get("project_tier"):
         changes["project_tier"] = (row.get("project_tier"), new_tier)
+    cur_status = changes["status"][1] if "status" in changes else row.get("status")
+    if new_tier == "Commission" and cur_status in ("New", "Leads assigned"):
+        changes["status"] = (row.get("status"), NO_ACTION_STATUS)
+    elif new_tier != "Commission" and cur_status == NO_ACTION_STATUS and "status" not in changes:
+        changes["status"] = (cur_status, "New")               # no longer commission-only: it needs resources now
     if not changes:
         return row
     t = iso()
@@ -918,6 +931,8 @@ def add(fields: dict, actor: str, source: str = "grid", precleaned: bool = False
     clean.update(created_at=t, created_by=_s(actor, 80), updated_at=t, updated_by=_s(actor, 80), source=_s(source, 40) or "grid")
     clean.update(manager_rules(_products_list(clean.get("products")), clean))
     clean["project_tier"] = tier_of(clean.get("tcv_cents"), clean.get("products"))
+    if clean["project_tier"] == "Commission" and clean["status"] in ("New", "Leads assigned"):
+        clean["status"] = NO_ACTION_STATUS                   # logged only; no Leads, managers, tasks or template work
     for p in PRODUCTS:
         if _s(clean.get(f"{p}_lead")):
             st = match_staff(clean[f"{p}_lead"])
