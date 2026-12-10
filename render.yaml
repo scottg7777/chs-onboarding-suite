@@ -32,7 +32,20 @@ services:
         generateValue: true
       - key: CRED_ENC_KEY            # Fernet key derived from this secret; encrypts SSN/DOB/TIN/bank numbers + uploads. NEVER rotate.
         generateValue: true
-      - key: ADMIN_PASSWORD          # same admin password as the other CHS apps; set from the box's .secrets/admin.env
+      - key: ADMIN_PASSWORD          # legacy shared admin password: used ONLY when AUTH_MODE=password (rollback). Keep it set.
+        sync: false
+      # ---- Staff sign-in: Google SSO (shared/sso.py). Default AUTH_MODE=sso; AUTH_MODE=password restores the old password login.
+      - key: AUTH_MODE               # sso (default) | password (rollback). Redirect URI to register: https://<host>/auth/google/callback
+        sync: false
+      - key: GOOGLE_CLIENT_ID        # same Internal OAuth client as chs-provider-status; add this site's /auth/google/callback as a redirect URI
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET    # never commit or log
+        sync: false
+      - key: SESSION_SECRET          # signs the Google session cookie (random, >= 32 chars); rotating signs everyone out
+        sync: false
+      - key: ALLOWED_EMAIL_DOMAINS   # comma list of Google Workspace domains allowed to sign in (default drcred.com)
+        sync: false
+      - key: PUBLIC_BASE_URL         # optional; otherwise RENDER_EXTERNAL_URL. Set to the custom domain if one is used (redirect URI = this + /auth/google/callback)
         sync: false
       - key: RCM_SYNC_TOKEN          # bearer token for rcm_sync.py / provision_from_closed_won.py (rcm-onboarding/.secrets/admin.env)
         sync: false

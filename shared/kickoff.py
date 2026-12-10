@@ -21,6 +21,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from cred_app import billing
+from shared import sso
 
 REGISTRY: dict[str, "Kickoff"] = {}
 
@@ -964,7 +965,7 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
                              (billing.invoiced_separately_label(K.maint_wait), t, maint["id"]))
             K.audit(sub_id, "admin", "project_complete_undone")
             return K.billing_admin(sub_id)
-        K.billing_upsert(sub_id, project_completed_at=t, project_completed_by=_s(b.get("by"), 60) or "admin")
+        K.billing_upsert(sub_id, project_completed_at=t, project_completed_by=_s(b.get("by"), 60) or sso.actor("admin"))
         result = "no maintenance in the proposal"
         if maint and maint["status"] in ("waiting", "due"):
             K.db.execute(f"UPDATE {T} SET status = 'due', due_date = ?, due_label = ?, note = ?, updated_at = ? WHERE id = ?",

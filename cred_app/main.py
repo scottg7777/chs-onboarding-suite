@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import baa, billing, db, exports, genesis, intake, lookups, matched_records as mrec, npi_review, payer_recs, projects, tasks as taskgen
 from . import qb  # noqa: E402
+from shared import sso  # noqa: E402  (Google sign-in for staff pages/APIs; AUTH_MODE=password restores the old password login)
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
@@ -151,7 +152,7 @@ async def security(request: Request, call_next):
 
 def audit(sub_id: int | None, actor: str, action: str, detail: str = "") -> None:
     db.execute("INSERT INTO cred_audit (submission_id, at, actor, action, detail) VALUES (?,?,?,?,?)",
-               (sub_id, iso(now()), actor, action, detail[:300]))
+               (sub_id, iso(now()), sso.resolve_actor(actor), action, detail[:300]))
 
 
 def enc(v: str) -> str:
@@ -435,7 +436,7 @@ def _insert_answer_history(conn, sid: int, answers: dict, actor: str, reason: st
     hid = conn.execute(
         "INSERT INTO cred_answer_history (submission_id, written_at, actor, reason, step, leaf_count, removed_leaves, answers_json, secure_json) "
         "VALUES (?,?,?,?,?,?,?,?,?)",
-        (sid, iso(now()), (actor or "system")[:40], (reason or "save")[:40], step, len(leaves), removed,
+        (sid, iso(now()), (sso.resolve_actor(actor or "system"))[:60], (reason or "save")[:40], step, len(leaves), removed,
          json.dumps(answers), json.dumps(secure))).lastrowid
     conn.execute("DELETE FROM cred_answer_history WHERE submission_id = ? AND id NOT IN "
                  "(SELECT id FROM cred_answer_history WHERE submission_id = ? ORDER BY id DESC LIMIT ?)",
@@ -1512,6 +1513,10 @@ def _sign(exp: int) -> str:
 
 def require_admin(request: Request) -> None:
     limit(request, "admin")
+    if sso.sso_enabled():          # AUTH_MODE=sso (default): Google session only; AUTH_MODE=password restores the legacy cookie below
+        if not sso.require_user(request):
+            raise HTTPException(401, "Please sign in.")
+        return
     cookie = request.cookies.get(COOKIE, "")
     try:
         exp = int(cookie.split(".", 1)[0])
@@ -1524,6 +1529,8 @@ def require_admin(request: Request) -> None:
 @app.post("/api/admin/login")
 async def admin_login(request: Request):
     limit(request, "login")
+    if sso.sso_enabled():
+        raise HTTPException(410, "Password sign-in is turned off. Use Google sign-in (/auth/google/login).")
     body = await _json(request)
     pw = str(body.get("password") or "")
     if not ADMIN_PASSWORD or not hmac.compare_digest(pw.encode(), ADMIN_PASSWORD.encode()):
@@ -1541,13 +1548,15 @@ async def admin_login(request: Request):
 def admin_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/")
+    resp.delete_cookie(sso.SESSION_COOKIE, path="/")
     return resp
 
 
 @app.get("/api/admin/me")
 def admin_me(request: Request):
     require_admin(request)
-    return {"ok": True, "link_days": LINK_DAYS, "task_statuses": TASK_STATUSES, "enrollment_statuses": ENR_STATUSES}
+    return {"ok": True, "link_days": LINK_DAYS, "task_statuses": TASK_STATUSES, "enrollment_statuses": ENR_STATUSES,
+            "email": sso.actor(""), "auth_mode": sso.auth_mode()}
 
 
 def _sub(sub_id: int) -> dict:
@@ -3149,7 +3158,10 @@ STAFF_RE = re.compile(r"[^A-Za-z0-9 .,'@_-]")
 
 
 def _actor(request: Request) -> str:
-    """The admin session is one shared staff password, so the grid sends the signed-in person's name (X-Staff-Name)."""
+    """SSO mode: the signed-in Google e-mail. Password mode (rollback): the shared password has no identity, so the grid sends
+    the person's typed name (X-Staff-Name)."""
+    if sso.sso_enabled() and sso.actor(""):
+        return sso.actor("")[:80]
     name = STAFF_RE.sub("", (request.headers.get("x-staff-name") or "").strip())[:60]
     return f"staff:{name}" if name else "staff"
 

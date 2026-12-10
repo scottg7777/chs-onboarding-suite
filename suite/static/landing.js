@@ -1,7 +1,9 @@
 (() => {
   const APPS = ["rcm", "cred"];
   const $ = (id) => document.getElementById(id);
+  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));
   async function status() {
+    const sso = (await SSO).mode === "sso";
     let all = true;
     for (const a of APPS) {
       let ok = false;
@@ -10,7 +12,7 @@
       $(`st-${a}`).classList.toggle("on", ok);
       all = all && ok;
     }
-    $("login").hidden = all;
+    $("login").hidden = all || sso;   // SSO mode: no password form; this page itself requires a Google session
   }
   $("login").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -24,6 +26,7 @@
     status();
   });
   $("logout").addEventListener("click", async () => {
+    if ((await SSO).mode === "sso") { location.href = "/auth/logout"; return; }
     await Promise.all(APPS.map((a) => fetch(`/${a}/api/admin/logout`, { method: "POST", credentials: "same-origin" }).catch(() => 0)));
     status();
   });

@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from cred_app import billing, lookups, npi_review
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from shared import kickoff as _kick
+from shared import sso  # Google sign-in for staff pages/APIs; AUTH_MODE=password restores the old password login
 
 from . import db, exports, tasks as taskgen
 from .bizdays import roll
@@ -151,7 +152,7 @@ async def security(request: Request, call_next):
 
 def audit(sub_id: int | None, actor: str, action: str, detail: str = "") -> None:
     db.execute("INSERT INTO rcm_audit (submission_id, at, actor, action, detail) VALUES (?,?,?,?,?)",
-               (sub_id, iso(now()), actor, action, detail[:300]))
+               (sub_id, iso(now()), sso.resolve_actor(actor), action, detail[:300]))
 
 
 def enc(v: str) -> str:
@@ -282,7 +283,7 @@ def _insert_answer_history(conn, sid: int, answers: dict, actor: str, reason: st
     hid = conn.execute(
         "INSERT INTO rcm_answer_history (submission_id, written_at, actor, reason, step, leaf_count, removed_leaves, answers_json, secure_json) "
         "VALUES (?,?,?,?,?,?,?,?,?)",
-        (sid, iso(now()), (actor or "system")[:40], (reason or "save")[:40], step, len(leaves), removed,
+        (sid, iso(now()), (sso.resolve_actor(actor or "system"))[:60], (reason or "save")[:40], step, len(leaves), removed,
          json.dumps(answers), json.dumps(secure))).lastrowid
     conn.execute("DELETE FROM rcm_answer_history WHERE submission_id = ? AND id NOT IN "
                  "(SELECT id FROM rcm_answer_history WHERE submission_id = ? ORDER BY id DESC LIMIT ?)",
@@ -720,6 +721,10 @@ def _sign(exp: int) -> str:
 
 def require_admin(request: Request) -> None:
     limit(request, "admin")
+    if sso.sso_enabled():          # AUTH_MODE=sso (default): Google session only
+        if not sso.require_user(request):
+            raise HTTPException(401, "Please sign in.")
+        return
     cookie = request.cookies.get("chs_rcm_admin", "")
     try:
         exp = int(cookie.split(".", 1)[0])
@@ -732,6 +737,8 @@ def require_admin(request: Request) -> None:
 @app.post("/api/admin/login")
 async def admin_login(request: Request):
     limit(request, "login")
+    if sso.sso_enabled():
+        raise HTTPException(410, "Password sign-in is turned off. Use Google sign-in (/auth/google/login).")
     body = await _json(request)
     pw = str(body.get("password") or "")
     if not ADMIN_PASSWORD or not hmac.compare_digest(pw.encode(), ADMIN_PASSWORD.encode()):
@@ -749,13 +756,14 @@ async def admin_login(request: Request):
 def admin_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie("chs_rcm_admin", path="/")
+    resp.delete_cookie(sso.SESSION_COOKIE, path="/")
     return resp
 
 
 @app.get("/api/admin/me")
 def admin_me(request: Request):
     require_admin(request)
-    return {"ok": True, "link_days": LINK_DAYS}
+    return {"ok": True, "link_days": LINK_DAYS, "email": sso.actor(""), "auth_mode": sso.auth_mode()}
 
 
 def _sub(sub_id: int) -> dict:

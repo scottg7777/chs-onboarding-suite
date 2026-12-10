@@ -21,7 +21,10 @@
   const me = $("#me");
   me.value = localStorage.getItem("chs_staff_name") || "";
   me.addEventListener("change", () => localStorage.setItem("chs_staff_name", me.value.trim()));
+  // SSO: the change log uses the signed-in Google account, so the typed-name box is replaced by the e-mail.
+  SSO.then(async (m) => { if (m.mode === "sso" && m.email) { me.value = m.email; me.readOnly = true; me.title = "Changes are logged under your Google account"; } });
 
+  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));   // sso = Google sign-in (default)
   async function api(method, path, body) {
     const r = await fetch("/cred/api/admin" + path, { method, credentials: "same-origin",
       headers: Object.assign({ "X-Staff-Name": me.value.trim() }, body ? { "Content-Type": "application/json" } : {}),
@@ -43,7 +46,7 @@
   // ---------------------------------------------------------------- load + filter + sort
   async function load() {
     try { const d = await api("GET", "/projects"); ROWS = d.rows; META = d; fillFilters(); paint(); $("#grid-wrap").classList.remove("hidden"); $("#login").classList.add("hidden"); $("#logout").classList.remove("hidden"); }
-    catch (e) { if (e.status === 401) { $("#login").classList.remove("hidden"); $("#grid-wrap").classList.add("hidden"); } else toast(e.message); }
+    catch (e) { if (e.status === 401 && (await SSO).mode === "sso") { location.href = "/auth/google/login?next=" + encodeURIComponent(location.pathname); return; } if (e.status === 401) { $("#login").classList.remove("hidden"); $("#grid-wrap").classList.add("hidden"); } else toast(e.message); }
   }
   function fillFilters() {
     const s = $("#f-status"); if (s.options.length > 1) return;
@@ -236,6 +239,6 @@
     try { await api("POST", "/login", { password: $("#pw").value }); $("#pw").value = ""; load(); }
     catch (err) { $("#login-msg").textContent = err.message; }
   });
-  $("#logout").addEventListener("click", async () => { await api("POST", "/logout").catch(() => {}); location.reload(); });
+  $("#logout").addEventListener("click", async () => { await api("POST", "/logout").catch(() => {}); if ((await SSO).mode === "sso") { location.href = "/auth/logout"; return; } location.reload(); });
   load();
 })();

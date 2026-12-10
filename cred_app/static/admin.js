@@ -12,6 +12,7 @@
   let ESTAT = ["Not Started", "Submitted", "In Process", "Approved", "Denied", "Closed", "N/A"];
   let current = null, tab = "tasks";
 
+  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));   // sso = Google sign-in (default)
   async function api(method, path, body) {
     const r = await fetch(path, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
     const d = await r.json().catch(() => ({}));
@@ -19,7 +20,7 @@
     if (!r.ok) throw new Error(d.detail || "Something went wrong.");
     return d;
   }
-  function showLogin() { $("#login").classList.remove("hidden"); $("#dash").classList.add("hidden"); $("#logout").classList.add("hidden"); }
+  function showLogin() { SSO.then((m) => { if (m.mode === "sso") { location.href = "/auth/google/login?next=" + encodeURIComponent(location.pathname); return; } $("#login").classList.remove("hidden"); $("#dash").classList.add("hidden"); $("#logout").classList.add("hidden"); }); }
   async function showDash(me) {
     if (me?.task_statuses) { STATUSES = me.task_statuses; ESTAT = me.enrollment_statuses; }
     $("#login").classList.add("hidden"); $("#dash").classList.remove("hidden"); $("#logout").classList.remove("hidden");
@@ -313,7 +314,7 @@
       if (t.dataset.unpaid) { if (!confirm("Undo this offline payment record?")) return; current.billing = await api("POST", `/cred/api/admin/payments/${t.dataset.unpaid}/mark-paid`, { undo: true }); return renderDetail(); }
       if (t.dataset.delnote) { if (!confirm("Delete this note?")) return; await api("DELETE", `/cred/api/admin/notes/${t.dataset.delnote}`); return openDetail(id); }
       if (t.id === "refresh") return loadList();
-      if (t.id === "logout") { await api("POST", "/cred/api/admin/logout"); return showLogin(); }
+      if (t.id === "logout") { await api("POST", "/cred/api/admin/logout"); if ((await SSO).mode === "sso") { location.href = "/auth/logout"; return; } return showLogin(); }
       switch (t.dataset.act) {
         case "verify": await api("POST", `/cred/api/admin/submissions/${id}/verify`); break;
         case "baa-cs": { if (!confirm(`Countersign this BAA as ${$("#cs-name").value} (${$("#cs-title").value})?`)) return; await api("POST", `/cred/api/admin/submissions/${id}/baa/countersign`, { name: $("#cs-name").value, title: $("#cs-title").value, date: $("#cs-date").value }); tab = "baa"; break; }

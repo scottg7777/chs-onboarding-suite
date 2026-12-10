@@ -1,14 +1,15 @@
 """CHS Onboarding Suite: one ASGI service that serves both onboarding apps.
 
-  /            shared admin landing page (one password signs in to both admins)
+  /            shared admin landing page (staff sign in with Google, @drcred.com only; AUTH_MODE=password = old password)
   /admin       same landing page
+  /auth/...    Google sign-in (OIDC): /auth/google/login, /auth/google/callback, /auth/logout, /auth/me
   /rcm/...     RCM Onboarding   (rcm_app; wizard links /rcm/f/<token>, admin /rcm/admin, sync /rcm/api/sync/*)
   /cred/...    Credentialing Kickoff (cred_app; wizard links /cred/f/<token>, admin /cred/admin, sync /cred/api/sync/*)
   /healthz     health check for Render
 
 Each sub-app is unchanged inside: the dispatcher strips its prefix before handing the request over, and each app adds
 its own prefix to the links it generates (MOUNT_PREFIX). Each app keeps its own SQLite file on the shared disk, its own
-encryption key, session secret and sync token (RCM_* / CRED_* env vars). ADMIN_PASSWORD is shared.
+encryption key, session secret and sync token (RCM_* / CRED_* env vars). ADMIN_PASSWORD is shared (used only when AUTH_MODE=password).
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from cred_app import intake as cred_intake, main as cred_main
 from rcm_app import main as rcm_main
+from shared import sso
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -28,6 +30,7 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
        "font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
 landing = FastAPI(title="Continuant Healthcare Solutions Onboarding Suite", docs_url=None, redoc_url=None, openapi_url=None)
+landing.include_router(sso.router)   # /auth/google/login, /auth/google/callback, /auth/logout, /auth/me
 landing.mount("/suite-static", StaticFiles(directory=STATIC), name="suite-static")
 
 
@@ -120,6 +123,11 @@ async def app(scope, receive, send):
             host = dict(scope["headers"]).get(b"host", b"").decode("latin-1")
             await RedirectResponse(f"https://{host}{path}" + (f"?{qs}" if qs else ""), status_code=308)(scope, receive, send)
             return
+        if sso.sso_enabled() and scope.get("method") in ("GET", "HEAD") and sso.is_admin_page(path):
+            blocked = sso.page_gate(Request(scope))     # staff pages: no Google session -> redirect to sign-in
+            if blocked is not None:
+                await blocked(scope, receive, send)
+                return
         for prefix, sub in MOUNTS:
             if path == prefix:
                 await RedirectResponse(prefix + "/", status_code=308)(scope, receive, send)

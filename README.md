@@ -29,6 +29,17 @@ Live: https://chs-onboarding-suite-66n9.onrender.com (admin https://chs-onboardi
 Set from the box (never committed, never printed): `ADMIN_PASSWORD` (shared), `RCM_SYNC_TOKEN` (= rcm-onboarding/.secrets/admin.env
 SYNC_TOKEN), `CRED_SYNC_TOKEN` (= cred-implementation/.secrets/admin.env SYNC_TOKEN). The box sync scripts therefore keep working unchanged.
 
+## Staff sign-in: Google SSO (default)
+Staff/admin pages and `/rcm|/cred/api/admin/*` require a Google session (OIDC, PKCE, state + nonce, RS256 id_token verified against Google's JWKS).
+Only `email_verified` accounts whose `hd` claim and e-mail domain are in `ALLOWED_EMAIL_DOMAINS` (default `drcred.com`) are admitted.
+Routes: `/auth/google/login`, `/auth/google/callback`, `/auth/logout`, `/auth/me`. Session cookie `chs_sso` (signed with `SESSION_SECRET`, 12 h,
+Secure, HttpOnly, SameSite=Lax). The signed-in e-mail is the audit actor (Projects grid edits, admin audit rows).
+Env: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, optional `ALLOWED_EMAIL_DOMAINS`, `PUBLIC_BASE_URL` (else `RENDER_EXTERNAL_URL`).
+Google Cloud Console redirect URI to authorize: `https://<host>/auth/google/callback` (live: https://chs-onboarding-suite-66n9.onrender.com/auth/google/callback).
+Rollback: `AUTH_MODE=password` restores the shared `ADMIN_PASSWORD` login (per-app cookies). Not affected by SSO: customer `/f/` links, sync-token APIs
+(`/api/sync/*`), webhooks, `/healthz`. Local runs (`run_local.sh`) default to `AUTH_MODE=password` because the HTTP test-suite signs in with it.
+Tests: `tests/test_sso.py` (in-process, no Google traffic).
+
 ## Security (unchanged from the two apps)
 No passwords of any kind collected. TIN/SSN/DOB/home street/bank routing+account numbers Fernet-encrypted and masked;
 reveals audit-logged. Admin cookies are per app (`chs_rcm_admin`, `chs_cred_admin`) with separate signing secrets.

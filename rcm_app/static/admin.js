@@ -7,6 +7,7 @@
   const STATUSES = ["Not Started", "In Progress", "Blocked", "Complete", "N/A"];
   let current = null, tab = "tasks";
 
+  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));   // sso = Google sign-in (default)
   async function api(method, path, body) {
     const r = await fetch(path, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
     const d = await r.json().catch(() => ({}));
@@ -14,7 +15,7 @@
     if (!r.ok) throw new Error(d.detail || "Something went wrong.");
     return d;
   }
-  function showLogin() { $("#login").classList.remove("hidden"); $("#dash").classList.add("hidden"); $("#logout").classList.add("hidden"); }
+  function showLogin() { SSO.then((m) => { if (m.mode === "sso") { location.href = "/auth/google/login?next=" + encodeURIComponent(location.pathname); return; } $("#login").classList.remove("hidden"); $("#dash").classList.add("hidden"); $("#logout").classList.add("hidden"); }); }
   async function showDash() {
     $("#login").classList.add("hidden"); $("#dash").classList.remove("hidden"); $("#logout").classList.remove("hidden");
     loadList();
@@ -138,7 +139,7 @@
       if (t.dataset.tab) { tab = t.dataset.tab; return renderDetail(); }
       if (await window.KickoffAdmin.click(t, { api, base: "/rcm", id, done: async () => { tab = "billing"; await openDetail(id); loadList(); } })) return;
       if (t.id === "refresh") return loadList();
-      if (t.id === "logout") { await api("POST", "/rcm/api/admin/logout"); return showLogin(); }
+      if (t.id === "logout") { await api("POST", "/rcm/api/admin/logout"); if ((await SSO).mode === "sso") { location.href = "/auth/logout"; return; } return showLogin(); }
       switch (t.dataset.act) {
         case "verify": await api("POST", `/rcm/api/admin/submissions/${id}/verify`); break;
         case "reopen": if (!confirm("Send this form back to the customer for edits? They can use the same link.")) return; await api("POST", `/rcm/api/admin/submissions/${id}/reopen`); break;
