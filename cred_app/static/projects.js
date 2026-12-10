@@ -22,9 +22,9 @@
   me.value = localStorage.getItem("chs_staff_name") || "";
   me.addEventListener("change", () => localStorage.setItem("chs_staff_name", me.value.trim()));
   // SSO: the change log uses the signed-in Google account, so the typed-name box is replaced by the e-mail.
+  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));   // sso = Google sign-in (default)
   SSO.then(async (m) => { if (m.mode === "sso" && m.email) { me.value = m.email; me.readOnly = true; me.title = "Changes are logged under your Google account"; } });
 
-  const SSO = fetch("/auth/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ mode: "password" }));   // sso = Google sign-in (default)
   async function api(method, path, body) {
     const r = await fetch("/cred/api/admin" + path, { method, credentials: "same-origin",
       headers: Object.assign({ "X-Staff-Name": me.value.trim() }, body ? { "Content-Type": "application/json" } : {}),

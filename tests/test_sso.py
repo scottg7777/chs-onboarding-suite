@@ -3,6 +3,7 @@ Usage: .venv/bin/python -m pytest -q --tb=no tests/test_sso.py
 In-process (Starlette TestClient over suite.main:app) on throwaway SQLite files; Google is never contacted and no real
 secrets or data are used (fake client id/secret, a locally generated RSA key for the id_token signature test)."""
 import base64
+import glob
 import json
 import os
 import re
@@ -275,3 +276,35 @@ def test_id_token_verification(monkeypatch):
                      (_jwt(key, ok, alg="none"), "alg"), ("a.b", "malformed")):
         with pytest.raises(ValueError):
             v(bad, "WRONG" if why == "nonce" else "N1")
+
+
+# ---- regression: the Projects grid JS must not touch SSO before it is declared (blank grid, 2026-12-09) ---------------
+
+
+
+def test_static_js_does_not_use_const_before_declaration():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    files = glob.glob(os.path.join(root, "*", "static", "*.js"))
+    assert files
+    for f in files:
+        src = open(f, encoding="utf-8").read()
+        for name in ("SSO",):
+            decl = re.search(r"\b(?:const|let)\s+" + name + r"\s*=", src)
+            if not decl:
+                continue
+            # first top-level statement that reads the name (skip declarations and lines inside functions defined earlier
+            # would be fine, but a top-level "NAME." call before the declaration is a temporal-dead-zone ReferenceError)
+            for m in re.finditer(r"(?m)^\s{0,2}" + name + r"\s*\.", src):
+                assert m.start() > decl.start(), f"{os.path.relpath(f, root)}: {name} is used before its const declaration"
+
+
+def test_grid_page_and_api_succeed_with_sso_session(monkeypatch):
+    c = client()
+    sign_in(c, GOOD, monkeypatch)
+    page = c.get("/cred/admin/projects")
+    assert page.status_code == 200 and "projects.js" in page.text
+    js = c.get("/cred/static/projects.js")
+    assert js.status_code == 200
+    r = c.get("/cred/api/admin/projects")
+    assert r.status_code == 200 and isinstance(r.json().get("rows"), list)
+    assert c.get("/auth/me").json()["email"] == "staff.person@drcred.com"
