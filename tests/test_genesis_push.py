@@ -67,6 +67,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(M, "FERNET", Fernet(Fernet.generate_key()))
     monkeypatch.setenv("GENESIS_API_BASE", BASE)
     monkeypatch.setenv("GENESIS_API_TOKEN", TOKEN)
+    monkeypatch.setenv("GENESIS_ALLOWED_HOSTS", "genesis.example.test")   # writes are host-allow-listed (demo only in prod)
     monkeypatch.delenv("GENESIS_FORCE_TEST", raising=False)
     db.init()
     M.KB.init()

@@ -614,7 +614,7 @@ def install_routes(app, K: Kickoff, H: SimpleNamespace) -> None:
                 from cred_app import intake, milestone
                 it = intake.by_host(row["id"])
                 if it:
-                    milestone.mark_purchase_flagged(it)
+                    milestone.mark_purchase_flagged(it, _s(b.get("correction"), 2000))
             except Exception:
                 pass
         if yn == "Y":

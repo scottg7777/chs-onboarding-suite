@@ -78,6 +78,7 @@
      or "Something looks wrong" (which flags us and does not block). */
   function purchasePanel(S, o = {}) {
     const r = S.recap; if (!r) return `<div class="callout">We'll add the details of your signed agreement here as soon as they're on file.</div>`;
+    if (o.v2) return purchasePanelV2(S, o);
     const items = (r.line_items || []).map((x) => `<tr><td>${esc(x.name)}${x.qty && Number(x.qty) !== 1 ? ` <span class="muted">× ${esc(x.qty)}</span>` : ""}</td><td class="num">${money(x.line_total)}${x.billing === "monthly" ? "/mo" : ""}</td></tr>`).join("");
     const terms = (r.terms || []).map((g) => `<li>${esc(g)}</li>`).join("");
     const conf = r.confirmed || "";
@@ -94,6 +95,42 @@
         <div class="btn-row">
           <button class="btn btn-primary" type="button" id="purchase-confirm" ${o.agree ? "" : "disabled"}>Confirm purchase</button>
           <button class="btn btn-ghost" type="button" id="purchase-flag">Something looks wrong</button>
+        </div>` : ""}
+    </div>`;
+  }
+
+  /* Onboarding v2 step 1: the signed Qwilr agreement as a project narrative and scope of work (situation, goals,
+     line items sold with qty > 0, payment terms), with Confirm or "Something's not right" (flags it to the AE and PM). */
+  function purchasePanelV2(S, o = {}) {
+    const r = S.recap;
+    const sold = (r.line_items || []).filter((x) => x && String(x.name || "").trim() && (x.qty == null || x.qty === "" || Number(x.qty) > 0));
+    const isMonthly = (x) => x.billing === "monthly" || x.billing_type === "recurring" || /per month|\/mo|monthly|collections/i.test(String(x.name || ""));
+    const row = (x) => `<tr><td>${esc(x.name)}</td><td class="num">${x.qty && Number(x.qty) !== 1 ? esc(x.qty) : "1"}</td><td class="num">${money(x.line_total)}${isMonthly(x) ? "/mo" : ""}</td></tr>`;
+    const once = sold.filter((x) => !isMonthly(x)), monthly = sold.filter(isMonthly);
+    const bullets = Array.isArray(r.summary_bullets) ? r.summary_bullets.map((x) => String(x || "").trim()).filter(Boolean) : fallbackSentences(r.summary || "", 3);
+    const goals = (r.goals || []).filter(Boolean), notes = (r.special_notes || []).filter(Boolean);
+    const terms = (r.terms || []).filter(Boolean);
+    const conf = r.confirmed || "";
+    const facts = [["🚀", "Project start", r.start_date ? longDate(r.start_date) : "When this form is in"],
+      ...(r.provider_count ? [["👩‍⚕️", "Providers", r.provider_count]] : []), ...(r.payer_count ? [["🏥", "Payers purchased", r.payer_count]] : []),
+      ...(r.location ? [["📍", "Location", r.location]] : [])];
+    const tbl = (rows, head) => rows.length ? `<h4>${head}</h4><div class="tablewrap"><table class="sold-t"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>${rows.map(row).join("")}</tbody></table></div>` : "";
+    return `<div class="recap purchase-recap v2" id="recap"><p class="eyebrow">Your signed agreement${r.proposal_name ? " · " + esc(r.proposal_name) : ""}</p>
+      <h2>Does this match what you need?</h2>
+      <div class="facts">${facts.map(([i, k, v]) => `<div class="fact"><span class="fi">${i}</span><div><small>${esc(k)}</small><b>${esc(v)}</b></div></div>`).join("")}</div>
+      ${bullets.length ? `<h3>Your situation</h3><ul class="recap-bullets">${bullets.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      ${goals.length ? `<h3>Your goals</h3><ul class="ticks">${goals.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      ${notes.length ? `<h3>Things we'll keep in mind</h3><ul class="notes">${notes.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      <h3>Scope of work</h3>
+      ${tbl(once, "One-time project fees") + tbl(monthly, "Monthly fees (invoiced separately)") || '<p class="muted">Your team will add the line items from your agreement.</p>'}
+      ${terms.length ? `<div class="terms open-terms"><p class="eyebrow">Payment terms</p><ul>${terms.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></div>` : ""}
+      ${conf === "Y" ? `<div class="callout ok"><b>Confirmed</b>. This matches the agreement you signed${r.confirmed_at ? " (confirmed " + esc(fmtDate(String(r.confirmed_at).slice(0, 10))) + ")" : ""}.</div>` : ""}
+      ${conf === "N" ? `<div class="callout"><b>Thanks. We've let your Account Executive and project manager know.</b> Tell us what isn't right (it saves automatically). You can keep going while we look into it; your project is created once the purchase is confirmed.</div>
+        <textarea id="recap-note" data-recapnote="1" maxlength="2000" placeholder="What isn't right?">${esc(o.note ?? r.correction ?? "")}</textarea>` : ""}
+      ${conf !== "Y" ? `<label class="baa-agree purchase-agree"><input type="checkbox" id="purchase-agree" ${o.agree ? "checked" : ""}> <span>This matches what we purchased and what we need.</span></label>
+        <div class="btn-row">
+          <button class="btn btn-primary" type="button" id="purchase-confirm" ${o.agree ? "" : "disabled"}>Confirm purchase</button>
+          <button class="btn btn-ghost" type="button" id="purchase-flag">Something's not right</button>
         </div>` : ""}
     </div>`;
   }

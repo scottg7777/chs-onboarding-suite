@@ -129,6 +129,9 @@ the SQLite file name are unchanged, so existing links keep working.
 - Tests: `STRIPE_WEBHOOK_SECRET_FOR_TESTS=... BASE=http://127.0.0.1:8097 .venv/bin/python -m pytest -q tests/` (adds
   `tests/test_quickpay_rcm.py`; synthetic, deletes what it creates).
 
+## Onboarding flow v2 and the Projects grid (2026-12-09)
+Five customer steps (confirm purchase, identity & group info, payers up to the purchased count, first payment, project created), then project tasks. Creates the official project (cred_app/projects.py), queues team notifications and a QuickBooks record, files project email by +proj-<id> tag, and adds the staff Projects grid at /cred/admin/projects. Details, payload shapes and config keys: docs/onboarding_flow_v2.md. Rollback: ONBOARDING_FLOW=v1.
+
 ## Brand
 
 `suite/static/brand/` holds the brand layer used by every page (`/`, `/admin`, `/rcm/...`, `/cred/...`, the payment page):

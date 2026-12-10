@@ -335,6 +335,8 @@ def init() -> None:
         c.executescript(re.sub(r"--[^\n]*", "", BAA_SCHEMA))
         from .genesis import SCHEMA as GENESIS_SCHEMA
         c.executescript(re.sub(r"--[^\n]*", "", GENESIS_SCHEMA))
+        from .projects import SCHEMA as PROJECTS_SCHEMA
+        c.executescript(re.sub(r"--[^\n]*", "", PROJECTS_SCHEMA))
         for t, cols in EXTRA_COLS.items():
             have = {r[1] for r in c.execute(f"PRAGMA table_info({t})").fetchall()}
             for col in cols:
@@ -342,6 +344,8 @@ def init() -> None:
                     c.execute(f"ALTER TABLE {t} ADD COLUMN {col} TEXT")
     from . import milestone as milestone_mod
     milestone_mod.ensure_schema()
+    from . import projects as projects_mod
+    projects_mod.ensure_schema()
     try:
         os.chmod(SQLITE_PATH, 0o600)
     except OSError:

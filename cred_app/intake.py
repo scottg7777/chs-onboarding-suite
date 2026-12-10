@@ -25,7 +25,7 @@ from typing import Any
 from . import db
 
 PHASES = ("consulting", "credentialing", "rcm")
-PHASE_LABEL = {"identity": "Customer identity", "payment": "First payment", "agreement": "Agreement", "consulting": "Consulting", "credentialing": "Credentialing", "rcm": "Revenue Cycle Management (billing)"}
+PHASE_LABEL = {"identity": "Customer identity", "payment": "First payment", "project": "Project created", "agreement": "Agreement", "consulting": "Consulting", "credentialing": "Credentialing", "rcm": "Revenue Cycle Management (billing)"}
 PRODUCT_WORD = {"consulting": "consulting", "credentialing": "credentialing", "rcm": "billing"}
 
 SCHEMA = """
@@ -79,6 +79,7 @@ SECTIONS = {
     11: ("identity", "Practice identity"), 12: ("identity", "Owners & contacts"), 13: ("identity", "Locations & addresses"),
     14: ("identity", "Tax ID & documents"),
     15: ("agreement", "Business Associate Agreement"),   # after the official-customer milestone; see baa.py
+    17: ("project", "Project created"),                  # onboarding v2 step 5 (no questions; shows the official project)
     21: ("consulting", "Consulting goals"),
     1: ("credentialing", "Your situation"), 2: ("credentialing", "Credentialing details"), 3: ("credentialing", "Owner details"),
     4: ("credentialing", "Hours & proof of location"), 5: ("credentialing", "Insurance & banking"), 6: ("credentialing", "Providers"),
@@ -186,7 +187,35 @@ def baa_on() -> bool:
     return baa.enabled()
 
 
+# Onboarding v2 (Scott Graham, t455u): five onboarding steps, then the detail forms as post-project tasks.
+#   1 purchase confirmation (welcome page 0) -> 2 identity & group info (10) -> 3 payers (7, when Credentialing is sold)
+#   -> 4 first payment (16) -> 5 project created (17). Everything after 17 is a project task (BAA, remaining identity,
+#   Consulting goals, Credentialing Kickoff detail, RCM Onboarding detail). ONBOARDING_FLOW=v1 restores the old order.
+ONBOARDING_STEPS = (10, PAYER_STEP, 16, 17)
+
+
+def flow_v2() -> bool:
+    from . import projects
+    return projects.flow_v2()
+
+
 def section_order(it: dict) -> list[int]:
+    if flow_v2():
+        out = [10] + ([PAYER_STEP] if it.get("sold_credentialing") else []) + [16, 17]
+        out += ([15] if baa_on() else []) + [11, 12, 13, 14]
+        if it.get("sold_consulting"):
+            out.append(21)
+        if it.get("sold_credentialing"):
+            out += [s for s in CRED_ORDER if s != PAYER_STEP]
+        if it.get("sold_rcm"):
+            out += [31, 32, 33, 34]
+            if not it.get("sold_credentialing"):
+                out.append(6)
+        return out
+    return section_order_v1(it)
+
+
+def section_order_v1(it: dict) -> list[int]:
     # Early milestone first: identity basics + first payment. The BAA follows the official-customer
     # gate (it is filled from identity basics) and comes before remaining identity and any product section.
     # Payer selection (7) is step 3 when credentialing is sold: its only hard dependency is the practice state,
@@ -206,11 +235,18 @@ def section_order(it: dict) -> list[int]:
 def sections_public(it: dict) -> list[dict]:
     order = section_order(it)
     out = []
+    v2 = flow_v2()
     for sid in order:
         phase, title = SECTIONS[sid]
         if sid == 6 and not it.get("sold_credentialing"):
             phase = "rcm"
-        out.append({"id": sid, "phase": phase, "title": title})
+        if v2 and sid == 10:
+            title = "Identity & group info"
+        if v2 and sid == 11:
+            title = "Practice details"
+        if v2 and sid == PAYER_STEP:
+            title = "Payers"
+        out.append({"id": sid, "phase": phase, "title": title, "stage": ("onboarding" if sid in ONBOARDING_STEPS else "project_task") if v2 else ""})
     return out
 
 
@@ -218,7 +254,7 @@ def public(it: dict) -> dict:
     ps = products(it)
     phases = db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                     (it["id"],))
-    return {"id": it["id"], "products": ps, "products_phrase": products_phrase(ps), "sections": sections_public(it),
+    return {"id": it["id"], "products": ps, "products_phrase": products_phrase(ps), "sections": sections_public(it), "flow": "v2" if flow_v2() else "v1",
             "phase_labels": {p: PHASE_LABEL[p] for p in ps}, "phases": phases, "cred_sold": cred_sold(it), "rcm_sold": rcm_sold(it),
             "identity_verified_at": it.get("identity_verified_at"), "status": it.get("status")}
 
@@ -271,6 +307,8 @@ def step_of(path: str, it: dict) -> int:
         return 21
     if path.startswith("baa."):
         return 15
+    if path.startswith("project."):
+        return 17
     if path == "business.ehr" and not it.get("sold_credentialing"):
         return 32
     if path.startswith("rcm."):

@@ -52,3 +52,30 @@ services:
         sync: false
       - key: CRED_SYNC_TOKEN         # bearer token for cred_sync.py / provision_cred_from_closed_won.py (cred-implementation/.secrets/admin.env)
         sync: false
+      # ---- Onboarding v2 (docs/onboarding_flow_v2.md). All optional; unset = the defaults shown.
+      - key: ONBOARDING_FLOW         # v2 (default: 5 onboarding steps, then project tasks) | v1 (the previous section order, rollback)
+        sync: false
+      - key: PROJECT_NOTIFY_DEFAULT  # fallback recipient for every unknown project-notification recipient (default scottg@continuant.com)
+        sync: false
+      - key: PROJECT_NOTIFY_AE       # used only when the deal has no AE email (the AE normally comes from the HubSpot deal owner)
+        sync: false
+      # Managers: defaults are in cred_app/projects.py CONFIG_DEFAULTS (PM + Consulting: Scott Graham, Credentialing: Lindsay Pauly,
+      # RCM: Brigette Caldwell); set these only to override. Each *_NAME key holds the person's name.
+      - key: PROJECT_NOTIFY_PM       # Project Manager email (default scottg@continuant.com)
+        sync: false
+      - key: PROJECT_NOTIFY_CONSULTING_MANAGER   # assigns the Consulting Lead (default scottg@continuant.com)
+        sync: false
+      - key: PROJECT_NOTIFY_CRED_MANAGER   # assigns the Credentialing Lead (default lindsay@drcred.com)
+        sync: false
+      - key: PROJECT_NOTIFY_RCM_MANAGER    # assigns the RCM Lead (default brigette@drcred.com)
+        sync: false
+      - key: PROJECT_EMAIL_INBOX     # project inbox (default scott.graham@drcred.com; later projects@drcred.com). CC/Reply-To = <local>+proj-<id>@<domain>
+        sync: false
+      - key: PROJECT_STAFF           # optional known-staff list for Lead matching ("Name <email>" per line); the box can push it instead
+        sync: false
+      - key: GENESIS_ALLOWED_HOSTS   # comma list of hosts the Genesis push may write to (default genesis-demo.chs.continuant.com; production is read-only)
+        sync: false
+      # QuickBooks is automatic: the suite queues qb_sync items and the QuickBooks connector sync job writes them.
+      # Optional names used in payloads: QUICKBOOKS_SETUP_ITEM, QUICKBOOKS_RECURRING_ITEM, QUICKBOOKS_DEPOSIT_ACCOUNT. Reserved:
+      # QUICKBOOKS_ENV, QUICKBOOKS_REALM_ID, QUICKBOOKS_CLIENT_ID, QUICKBOOKS_CLIENT_SECRET, QUICKBOOKS_REFRESH_TOKEN,
+      # QUICKBOOKS_SETUP_ITEM, QUICKBOOKS_DEPOSIT_ACCOUNT
