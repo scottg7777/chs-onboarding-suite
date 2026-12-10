@@ -168,3 +168,5 @@ Grid order: Project, Practice, Products, **# Providers, # Payers, TCV $**, Statu
 Money is shown as $ with commas; inline editing accepts `12`, `$12,500`, `12500.50`; blank clears the cell. Every edit is logged with the SSO actor.
 Also in the admin API (list/detail), `GET /api/sync/projects`, `POST /api/sync/projects/load`, CSV export, search and column sort.
 New sync-token endpoint: `PATCH /api/sync/projects/{id}` body `{"fields": {...}}` — merge-only, same validation and change log as the grid (actor `sync:project-update`).
+
+Follow-up (user t472u): the "# Providers" column is labelled **Qwilr # Providers** and is filled from the signed Qwilr provider count. "# Payers" is the Qwilr payer count, using the top of a band ("up to 15 payers" = 15). First Pmt treats the RCM Implementation fee as part of the one-time project fees.
