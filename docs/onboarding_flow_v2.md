@@ -150,3 +150,12 @@ A grid setting overrides the env var, which overrides the default.
 Settings (or PROJECT_EMAIL_INBOX on Render). New CC / Reply-To addresses become projects+proj-<id>@drcred.com. Messages to the
 old scott.graham+proj-<id>@drcred.com addresses still file correctly, because matching uses only the +proj-<id> tag and the
 Message-ID, not the inbox name. Make sure the new mailbox supports plus-addressing.
+
+## Bulk load / reset of the Projects grid (sync token)
+
+`POST /cred/api/sync/projects/load` (bearer CRED_SYNC_TOKEN, not reachable from the browser). Body: `{"projects": [{...grid fields, hubspot_deal_id required}], "replace_all": false, "dry_run": true, "confirm": ""}`.
+
+- Default is a **dry run** (validates every row, returns counts).
+- `replace_all` with `dry_run: false` and `confirm: "DELETE ALL PROJECTS"` first **hard-deletes** every project and its dependents (audit, project emails, notifications, QuickBooks queue items) in one transaction; numbering restarts at P-00001. Intakes, submissions, customers, BAA and Genesis push rows are not touched.
+- Rows are created exactly like "+ Add row" (no intake, `source = deal_load`): **no notification is queued, no QuickBooks item, no Genesis push**. A row whose `hubspot_deal_id` already exists is skipped.
+- When the customer of a loaded deal later reaches step 5, `create_official` **adopts** the loaded row (sets its intake, audit "adopted") instead of creating a duplicate, then queues the normal notification / QuickBooks items.

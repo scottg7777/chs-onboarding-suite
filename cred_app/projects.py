@@ -402,6 +402,22 @@ def _payment(it: dict) -> dict:
                        "paid_via": first.get("paid_via") or None}}
 
 
+LOAD_SOURCE = "deal_load"
+
+
+def _loaded_for(it: dict) -> dict | None:
+    """A staff-loaded project (source deal_load, no intake yet) for the same HubSpot deal as this intake."""
+    hs, did = _s(it.get("hubspot_deal_id"), 40), it.get("deal_id")
+    for key, val in (("hubspot_deal_id", hs), ("deal_id", did)):
+        if val in (None, ""):
+            continue
+        r = db.one(f"SELECT * FROM suite_projects WHERE intake_id IS NULL AND deleted_at IS NULL AND source = ? AND {key} = ? ORDER BY id LIMIT 1",
+                   (LOAD_SOURCE, val))
+        if r:
+            return r
+    return None
+
+
 def create_official(it: dict, actor: str = "system") -> dict | None:
     """Idempotent. Creates the official project for an intake that passed the gate, then queues notification,
     Genesis and QuickBooks. Returns the project row. Never raises into the customer request."""
@@ -429,19 +445,32 @@ def create_official(it: dict, actor: str = "system") -> dict | None:
         "is_test": 1 if it.get("is_test") else 0, "source": "onboarding_gate",
         "created_at": t, "created_by": actor, "updated_at": t, "updated_by": actor,
     }
-    cols = ", ".join(vals)
-    with db.tx() as c:
-        cur = c.execute(f"INSERT INTO suite_projects ({cols}) VALUES ({', '.join('?' for _ in vals)}) ON CONFLICT (intake_id) DO NOTHING",
-                        tuple(vals.values()))
-        fresh = cur.rowcount > 0
-    row = by_intake(it["id"])
-    if not row:
-        return None
-    if not fresh:
-        return row
-    db.execute("UPDATE suite_projects SET project_code = ? WHERE id = ?", (_code(row["id"]), row["id"]))
-    row = by_id(row["id"])
-    audit(row["id"], actor, "created", None, None, f"intake {it['id']}; products {row['products'] or 'none'}")
+    orphan = _loaded_for(it)
+    if orphan:
+        # A project that staff loaded from the deal list (no intake yet) is adopted instead of creating a duplicate.
+        db.execute("UPDATE suite_projects SET intake_id = ?, legal_name = COALESCE(NULLIF(legal_name, ''), ?), first_payment_status = ?, "
+                   "first_payment_cents = ?, updated_at = ?, updated_by = ? WHERE id = ? AND intake_id IS NULL",
+                   (it["id"], vals["legal_name"], vals["first_payment_status"], vals["first_payment_cents"], t, _s(actor, 80), orphan["id"]))
+        fresh = by_intake(it["id"]) is not None
+        row = by_intake(it["id"])
+        if not row:
+            return None
+        if fresh:
+            audit(row["id"], actor, "adopted", None, None, f"intake {it['id']}: project was loaded from the deal list, not duplicated")
+    else:
+        cols = ", ".join(vals)
+        with db.tx() as c:
+            cur = c.execute(f"INSERT INTO suite_projects ({cols}) VALUES ({', '.join('?' for _ in vals)}) ON CONFLICT (intake_id) DO NOTHING",
+                            tuple(vals.values()))
+            fresh = cur.rowcount > 0
+        row = by_intake(it["id"])
+        if not row:
+            return None
+        if not fresh:
+            return row
+        db.execute("UPDATE suite_projects SET project_code = ? WHERE id = ?", (_code(row["id"]), row["id"]))
+        row = by_id(row["id"])
+        audit(row["id"], actor, "created", None, None, f"intake {it['id']}; products {row['products'] or 'none'}")
     try:
         queue_new_project_notification(row)
     except Exception:
@@ -770,7 +799,7 @@ def patch(pid: int, fields: dict, actor: str, if_updated_at: str | None = None, 
     return row
 
 
-def add(fields: dict, actor: str) -> dict:
+def add(fields: dict, actor: str, source: str = "grid") -> dict:
     ensure_schema()
     clean = {k: _clean(k, v) for k, v in fields.items() if k in EDITABLE}
     if not _s(clean.get("practice_name")):
@@ -778,20 +807,20 @@ def add(fields: dict, actor: str) -> dict:
     clean.setdefault("status", "New")
     clean["status"] = clean["status"] or "New"
     t = iso()
-    clean.update(created_at=t, created_by=_s(actor, 80), updated_at=t, updated_by=_s(actor, 80), source="grid")
+    clean.update(created_at=t, created_by=_s(actor, 80), updated_at=t, updated_by=_s(actor, 80), source=_s(source, 40) or "grid")
     for p in PRODUCTS:
         if _s(clean.get(f"{p}_lead")):
             st = match_staff(clean[f"{p}_lead"])
             if st:
                 clean[f"{p}_lead"] = st["name"] or st["email"]
-            clean.update({f"{p}_lead_assigned_at": t, f"{p}_lead_assigned_by": _s(actor, 80), f"{p}_lead_source": "grid",
+            clean.update({f"{p}_lead_assigned_at": t, f"{p}_lead_assigned_by": _s(actor, 80), f"{p}_lead_source": _s(source, 40) or "grid",
                           f"{p}_lead_verified": 1 if st else 0, f"{p}_lead_email": (st or {}).get("email") or email_of(clean[f"{p}_lead"]) or None})
     cols = ", ".join(clean)
     with db.tx() as c:
         cur = c.execute(f"INSERT INTO suite_projects ({cols}) VALUES ({', '.join('?' for _ in clean)})", tuple(clean.values()))
         pid = cur.lastrowid
         c.execute("UPDATE suite_projects SET project_code = ? WHERE id = ?", (_code(pid), pid))
-    audit(pid, actor, "created", None, None, "added in grid")
+    audit(pid, actor, "created", None, None, "added in grid" if source == "grid" else f"loaded via {source}")
     return by_id(pid)
 
 
@@ -998,3 +1027,68 @@ def set_team(it: dict, ae_name: str | None, ae_email: str | None) -> None:
             f["ae_email"] = e
         if f:
             patch(row["id"], f, "sync:deal_owner")
+
+
+# ------------------------------------------------------------------ bulk load / reset (sync token only, never from the browser)
+def reset_counts() -> dict:
+    ensure_schema()
+    from . import qb
+    qb.ensure_schema()
+    one = lambda q: db.one(q)["n"]
+    return {"suite_projects": one("SELECT COUNT(*) AS n FROM suite_projects"),
+            "suite_project_audit": one("SELECT COUNT(*) AS n FROM suite_project_audit WHERE project_id IS NOT NULL"),
+            "suite_project_messages": one("SELECT COUNT(*) AS n FROM suite_project_messages"),
+            "suite_project_notifications": one("SELECT COUNT(*) AS n FROM suite_project_notifications WHERE project_id IS NOT NULL"),
+            "qb_sync": one("SELECT COUNT(*) AS n FROM qb_sync WHERE project_id IS NOT NULL")}
+
+
+def reset_all() -> dict:
+    """HARD delete of every project and the rows that hang off it (audit, emails, notifications, QuickBooks queue items), in one
+    transaction. Intakes, submissions, customers, BAA records and Genesis push rows are NOT touched. Numbering restarts at P-00001."""
+    before = reset_counts()
+    with db.tx() as c:
+        c.execute("DELETE FROM suite_project_messages")
+        c.execute("DELETE FROM suite_project_audit WHERE project_id IS NOT NULL")
+        c.execute("DELETE FROM suite_project_notifications WHERE project_id IS NOT NULL")
+        c.execute("DELETE FROM qb_sync WHERE project_id IS NOT NULL")
+        c.execute("DELETE FROM suite_projects")
+        c.execute("DELETE FROM sqlite_sequence WHERE name = 'suite_projects'")
+    return before
+
+
+def load_deals(rows: list, actor: str, replace_all: bool = False, dry_run: bool = True) -> dict:
+    """Creates grid rows (intake_id NULL, source deal_load) exactly like '+ Add row': no notification, no QuickBooks item and no Genesis
+    push is created. Every row is validated before anything changes."""
+    ensure_schema()
+    clean_rows, problems = [], []
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            problems.append(f"row {i + 1}: not an object")
+            continue
+        try:
+            f = {k: _clean(k, v) for k, v in r.items() if k in EDITABLE}
+            if not _s(f.get("practice_name")):
+                raise GridError("Practice name is required.")
+            if not _s(f.get("hubspot_deal_id")):
+                raise GridError("hubspot_deal_id is required for a loaded row.")
+            clean_rows.append(f)
+        except GridError as exc:
+            problems.append(f"row {i + 1}: {exc}")
+    if problems:
+        raise GridError("; ".join(problems[:8]))
+    seen = {_s(r["hubspot_deal_id"]) for r in clean_rows}
+    if len(seen) != len(clean_rows):
+        raise GridError("Duplicate hubspot_deal_id in the load.")
+    out = {"dry_run": dry_run, "replace_all": replace_all, "would_delete": reset_counts() if replace_all else {}, "rows": len(clean_rows)}
+    if dry_run:
+        return out
+    out["deleted"] = reset_all() if replace_all else {}
+    created, skipped = [], []
+    for f in clean_rows:
+        if db.one("SELECT id FROM suite_projects WHERE hubspot_deal_id = ? AND deleted_at IS NULL", (_s(f["hubspot_deal_id"]),)):
+            skipped.append(_s(f["hubspot_deal_id"]))
+            continue
+        row = add(f, actor, source=LOAD_SOURCE)
+        created.append({"id": row["id"], "project_code": row["project_code"], "practice_name": row["practice_name"]})
+    out.update(created=created, skipped_existing=skipped)
+    return out

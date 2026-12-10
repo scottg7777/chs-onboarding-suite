@@ -3291,6 +3291,28 @@ async def sync_project_messages(request: Request):
     return projects.ingest(msgs, s(b.get("source"), 40) or "api")
 
 
+@app.post("/api/sync/projects/load")
+async def sync_projects_load(request: Request):
+    """Bulk-load grid rows from a deal list (sync token). Default is a DRY RUN. replace_all additionally HARD-deletes every project and its
+    dependent rows first and needs confirm='DELETE ALL PROJECTS'. Rows are created like '+ Add row': no email, QuickBooks or Genesis side effects."""
+    require_sync(request)
+    b = await _json(request)
+    rows = b.get("projects") if isinstance(b.get("projects"), list) else []
+    if len(rows) > 300:
+        raise HTTPException(400, "Too many rows.")
+    replace_all = b.get("replace_all") is True
+    dry = b.get("dry_run") is not False
+    if replace_all and not dry and b.get("confirm") != "DELETE ALL PROJECTS":
+        raise HTTPException(400, "replace_all needs confirm='DELETE ALL PROJECTS'.")
+    try:
+        out = projects.load_deals(rows, "sync:deal-load", replace_all=replace_all, dry_run=dry)
+    except projects.GridError as exc:
+        raise HTTPException(400, str(exc))
+    if not dry:
+        audit(None, "sync", "projects_load", f"replace_all={replace_all} rows={len(rows)}")
+    return out
+
+
 @app.post("/api/sync/project-staff")
 async def sync_project_staff(request: Request):
     """Known staff list for Lead matching (the box pushes customers.db resources: name + email only)."""
