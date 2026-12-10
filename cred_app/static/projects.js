@@ -7,11 +7,14 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const COLS = [
     ["project_code", "Project", { ro: true, w: 80 }], ["practice_name", "Practice"], ["products", "Products", { kind: "products" }],
+    ["provider_count", "# Providers", { kind: "int", num: true }], ["payer_count", "# Payers", { kind: "int", num: true }],
+    ["tcv_cents", "TCV $", { kind: "money", num: true }],
     ["status", "Status", { kind: "status" }], ["leads_needed", "Leads needed", { ro: true, kind: "leads" }],
     ["ae_name", "AE"], ["ae_email", "AE email"], ["consulting_lead", "Consulting Lead"], ["credentialing_lead", "Credentialing Lead"],
     ["rcm_lead", "RCM Lead"], ["lead_info", "Lead assigned by", { ro: true }], ["pm_email", "Project Manager"],
     ["consulting_manager_email", "Consulting Manager"], ["cred_manager_email", "Credentialing Manager"], ["rcm_manager_email", "RCM Manager"],
     ["kickoff_date", "Kickoff", { kind: "date" }], ["target_go_live", "Target go-live", { kind: "date" }], ["eta", "ETA", { kind: "date" }],
+    ["project_cents", "Project $", { kind: "money", num: true }], ["first_pmt_cents", "First Pmt", { kind: "money", num: true }], ["mrr_est_cents", "MRR Est. $", { kind: "money", num: true }],
     ["first_payment_status", "First payment", { ro: true }], ["message_count", "Emails", { ro: true, num: true }],
     ["contact_name", "Customer contact"], ["contact_email", "Contact email"], ["contact_phone", "Contact phone"],
     ["deal_id", "Deal id"], ["hubspot_deal_id", "HubSpot deal"], ["legal_name", "Legal name"], ["notes", "Notes"],
@@ -40,6 +43,12 @@
     const o = c[2] || {};
     if (o.kind === "leads") return (v || []).length ? (v || []).map((p) => `<span class="pill warn">${esc(p)}</span>`).join(" ") : '<span class="pill ok">assigned</span>';
     if (o.kind === "ts") return esc(fmtTs(v));
+    if (o.kind === "money") {
+      if (v === null || v === undefined || v === "") return "";
+      const d = Number(v) / 100;
+      return esc(d.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: d % 1 ? 2 : 0, maximumFractionDigits: 2 }));
+    }
+    if (o.kind === "int") return v === null || v === undefined || v === "" ? "" : esc(Number(v).toLocaleString("en-US"));
     return esc(v ?? "");
   }
 
@@ -96,7 +105,8 @@
     } else {
       input = document.createElement("input");
       input.type = o.kind === "date" ? "date" : "text";
-      input.value = initial !== undefined ? initial : cur;
+      input.value = initial !== undefined ? initial : (o.kind === "money" && cur !== "" ? String(Number(cur) / 100) : cur);
+      if (o.kind === "money" || o.kind === "int") { input.inputMode = "decimal"; input.placeholder = o.kind === "money" ? "$0" : "0"; }
       if (o.kind === "products") input.placeholder = "consulting, credentialing, rcm";
     }
     editing = { td, k, id: r.id, old: String(cur) };
@@ -121,8 +131,9 @@
     const { td, id, k, old } = editing; editing = null;
     td.classList.remove("editing");
     const r = rowOf(id);
+    const o0 = ((COLS.find((x) => x[0] === k) || [])[2]) || {};
     td.innerHTML = `<span class="cv">${esc(value)}</span>`;
-    if (String(value) !== old) {
+    if (String(value) !== (o0.kind === "money" && old !== "" ? String(Number(old) / 100) : old)) {
       td.classList.add("saving");
       try {
         const d = await api("PATCH", `/projects/${id}`, { fields: { [k]: value }, if_updated_at: r.updated_at });

@@ -49,3 +49,7 @@ table.pg-grid{border-collapse:separate;border-spacing:0;font-size:13px;min-width
 .pg-modal input{padding:5px 7px;font-size:13px}
 .pg-toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0B1F1A;color:#fff;padding:10px 16px;border-radius:10px;z-index:40;font-size:14px}
 .hidden{display:none!important}
+
+/* money / count columns (user t471u): right-aligned like a spreadsheet */
+#grid td[data-k="provider_count"], #grid td[data-k="payer_count"], #grid td[data-k="tcv_cents"], #grid td[data-k="project_cents"],
+#grid td[data-k="first_pmt_cents"], #grid td[data-k="mrr_est_cents"] { text-align: right; font-variant-numeric: tabular-nums; }

@@ -113,14 +113,20 @@ CREATE TABLE IF NOT EXISTS suite_project_messages (  -- project email repository
 CREATE INDEX IF NOT EXISTS ix_spm_project ON suite_project_messages(project_id);
 """
 
+# Grid money / count columns (user t471u). Money is stored as integer cents; counts as integers. NULL = blank.
+MONEY_SCHEMA = (("provider_count", "INTEGER"), ("payer_count", "INTEGER"), ("tcv_cents", "INTEGER"),
+                ("project_cents", "INTEGER"), ("first_pmt_cents", "INTEGER"), ("mrr_est_cents", "INTEGER"))
+COUNT_FIELDS = ("provider_count", "payer_count")
+MONEY_FIELDS = ("tcv_cents", "project_cents", "first_pmt_cents", "mrr_est_cents")
 EDITABLE = ("practice_name", "legal_name", "status", "products", "deal_id", "hubspot_deal_id",
             "ae_name", "ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
             "consulting_lead", "credentialing_lead", "rcm_lead", "contact_name", "contact_email", "contact_phone",
-            "kickoff_date", "target_go_live", "eta", "notes")
+            "kickoff_date", "target_go_live", "eta", "notes") + COUNT_FIELDS + MONEY_FIELDS
 GRID_COLUMNS = ("id", "project_code", "practice_name", "products", "status", "ae_name", "ae_email",
                 "consulting_lead", "credentialing_lead", "rcm_lead", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
                 "contact_name", "contact_email", "contact_phone", "kickoff_date", "target_go_live", "eta",
-                "first_payment_status", "deal_id", "hubspot_deal_id", "legal_name", "notes", "created_at", "updated_at", "updated_by")
+                "first_payment_status", "deal_id", "hubspot_deal_id", "legal_name", "notes", "created_at", "updated_at", "updated_by") \
+    + COUNT_FIELDS + MONEY_FIELDS
 DATE_FIELDS = ("kickoff_date", "target_go_live", "eta")
 EMAIL_FIELDS = ("ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email", "contact_email")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[A-Za-z]{2,}$")
@@ -150,6 +156,10 @@ def ensure_schema() -> None:
         extra = [("consulting_manager_email", "TEXT")] + [(f"{p}_lead_{x}", t) for p in PRODUCTS for x, t in
                                                           (("email", "TEXT"), ("assigned_by", "TEXT"), ("verified", "INTEGER"), ("source", "TEXT"))]
         for col, typ in extra:
+            if col not in have:
+                c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
+        have = {r[1] for r in c.execute("PRAGMA table_info(suite_projects)").fetchall()}
+        for col, typ in MONEY_SCHEMA:
             if col not in have:
                 c.execute(f"ALTER TABLE suite_projects ADD COLUMN {col} {typ}")
         have = {r[1] for r in c.execute("PRAGMA table_info(suite_project_notifications)").fetchall()}
@@ -719,7 +729,25 @@ class GridError(ValueError):
     pass
 
 
+def _clean_number(field: str, v: Any) -> int | None:
+    """Counts and money. Accepts 12, "12", "$12,500", "12500.50"; blank clears the cell. Money is returned in cents."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if isinstance(v, bool):
+        raise GridError(f"{field}: enter a number.")
+    raw = re.sub(r"[$,\s]", "", str(v))
+    if field in COUNT_FIELDS:
+        if not re.fullmatch(r"\d{1,6}(?:\.0+)?", raw):
+            raise GridError(f"{field}: enter a whole number (0 or more).")
+        return int(float(raw))
+    if not re.fullmatch(r"\d{1,10}(?:\.\d{1,2})?", raw):
+        raise GridError(f"{field}: enter a dollar amount, for example $12,500.")
+    return int(round(float(raw) * 100))
+
+
 def _clean(field: str, v: Any) -> Any:
+    if field in COUNT_FIELDS or field in MONEY_FIELDS:
+        return _clean_number(field, v)
     if field == "deal_id":
         if v in (None, ""):
             return None
@@ -799,9 +827,9 @@ def patch(pid: int, fields: dict, actor: str, if_updated_at: str | None = None, 
     return row
 
 
-def add(fields: dict, actor: str, source: str = "grid") -> dict:
+def add(fields: dict, actor: str, source: str = "grid", precleaned: bool = False) -> dict:
     ensure_schema()
-    clean = {k: _clean(k, v) for k, v in fields.items() if k in EDITABLE}
+    clean = {k: (v if precleaned else _clean(k, v)) for k, v in fields.items() if k in EDITABLE}
     if not _s(clean.get("practice_name")):
         raise GridError("Practice name is required.")
     clean.setdefault("status", "New")
@@ -1006,7 +1034,7 @@ def sync_feed() -> list[dict]:
             "consulting_lead", "consulting_lead_assigned_at", "credentialing_lead", "credentialing_lead_assigned_at",
             "rcm_lead", "rcm_lead_assigned_at", "consulting_lead_assigned_by", "credentialing_lead_assigned_by", "rcm_lead_assigned_by",
             "consulting_lead_verified", "credentialing_lead_verified", "rcm_lead_verified", "kickoff_date", "target_go_live", "eta", "first_payment_status", "is_test",
-            "created_at", "updated_at")
+            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS
     return [dict({k: r.get(k) for k in keep}, leads_needed=leads_needed(r), cc_address=cc_address(r["id"])) for r in rows]
 
 
@@ -1088,7 +1116,7 @@ def load_deals(rows: list, actor: str, replace_all: bool = False, dry_run: bool 
         if db.one("SELECT id FROM suite_projects WHERE hubspot_deal_id = ? AND deleted_at IS NULL", (_s(f["hubspot_deal_id"]),)):
             skipped.append(_s(f["hubspot_deal_id"]))
             continue
-        row = add(f, actor, source=LOAD_SOURCE)
+        row = add(f, actor, source=LOAD_SOURCE, precleaned=True)   # f is already cleaned above (money is in cents)
         created.append({"id": row["id"], "project_code": row["project_code"], "practice_name": row["practice_name"]})
     out.update(created=created, skipped_existing=skipped)
     return out

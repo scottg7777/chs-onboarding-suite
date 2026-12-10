@@ -159,3 +159,12 @@ Message-ID, not the inbox name. Make sure the new mailbox supports plus-addressi
 - `replace_all` with `dry_run: false` and `confirm: "DELETE ALL PROJECTS"` first **hard-deletes** every project and its dependents (audit, project emails, notifications, QuickBooks queue items) in one transaction; numbering restarts at P-00001. Intakes, submissions, customers, BAA and Genesis push rows are not touched.
 - Rows are created exactly like "+ Add row" (no intake, `source = deal_load`): **no notification is queued, no QuickBooks item, no Genesis push**. A row whose `hubspot_deal_id` already exists is skipped.
 - When the customer of a loaded deal later reaches step 5, `create_official` **adopts** the loaded row (sets its intake, audit "adopted") instead of creating a duplicate, then queues the normal notification / QuickBooks items.
+
+## Grid columns: # Providers, # Payers, TCV $, Project $, First Pmt, MRR Est. $ (user t471u)
+
+Columns on `suite_projects` (added by an idempotent ALTER TABLE at start-up): `provider_count`, `payer_count` (integers), `tcv_cents`, `project_cents`, `first_pmt_cents`, `mrr_est_cents` (integer cents). NULL = blank; 0 is a value.
+
+Grid order: Project, Practice, Products, **# Providers, # Payers, TCV $**, Status, ... ETA, **Project $, First Pmt, MRR Est. $**, First payment, Emails, ...
+Money is shown as $ with commas; inline editing accepts `12`, `$12,500`, `12500.50`; blank clears the cell. Every edit is logged with the SSO actor.
+Also in the admin API (list/detail), `GET /api/sync/projects`, `POST /api/sync/projects/load`, CSV export, search and column sort.
+New sync-token endpoint: `PATCH /api/sync/projects/{id}` body `{"fields": {...}}` — merge-only, same validation and change log as the grid (actor `sync:project-update`).

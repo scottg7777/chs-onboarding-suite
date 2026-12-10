@@ -3291,6 +3291,24 @@ async def sync_project_messages(request: Request):
     return projects.ingest(msgs, s(b.get("source"), 40) or "api")
 
 
+@app.patch("/api/sync/projects/{pid}")
+async def sync_project_patch(request: Request, pid: int):
+    """Merge-only edit of one project (sync token), same validation and change log as the grid. Only the keys sent are changed. Editing these cells
+    queues no email and no QuickBooks / Genesis work (only a status change to Complete can queue QuickBooks recurring items, as in the grid)."""
+    require_sync(request)
+    b = await _json(request)
+    f = b.get("fields") if isinstance(b.get("fields"), dict) else {}
+    if not f:
+        raise HTTPException(400, "Nothing to change.")
+    try:
+        projects.patch(pid, f, "sync:project-update", source="sync")
+    except KeyError:
+        raise HTTPException(404, "Project not found.")
+    except projects.GridError as exc:
+        raise HTTPException(400, str(exc))
+    return _project_or_404(pid)
+
+
 @app.post("/api/sync/projects/load")
 async def sync_projects_load(request: Request):
     """Bulk-load grid rows from a deal list (sync token). Default is a DRY RUN. replace_all additionally HARD-deletes every project and its
