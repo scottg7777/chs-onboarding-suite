@@ -21,14 +21,27 @@
   const rank = (s) => (inSec(s) ? ORDER.indexOf(s) + 1 : s === 0 ? 0 : s);
   const nextOf = (s) => (s === 0 ? ORDER[0] : inSec(s) ? (ORDER[ORDER.indexOf(s) + 1] ?? REVIEW) : REVIEW);
   const prevOf = (s) => (s === REVIEW ? LAST : inSec(s) ? (ORDER[ORDER.indexOf(s) - 1] ?? 0) : 0);
-  const PHASE_NAME = { identity: "Customer identity", payment: "First payment", agreement: "Agreement", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
-  const eb = (s) => `<p class="eyebrow">${IM ? esc(PHASE_NAME[PH[s]] || "") + " · " : ""}Section ${rank(s)} of ${ORDER.length}</p>`;
+  const PHASE_NAME = { identity: "Customer identity", payment: "First payment", project: "Project created", agreement: "Agreement", consulting: "Consulting", credentialing: "Credentialing", rcm: "Billing (RCM)" };
+  /* Onboarding v2: five onboarding steps (purchase, identity, payers, first payment, project created), then project tasks. */
+  const V2 = () => !!(IM && IM.flow === "v2");
+  const STAGE = {};
+  const onbSteps = () => [0, ...ORDER.filter((s) => STAGE[s] === "onboarding")];
+  const taskSteps = () => ORDER.filter((s) => STAGE[s] === "project_task");
+  const stepLabel = (s) => {
+    if (!V2()) return `Section ${rank(s)} of ${ORDER.length}`;
+    const o = onbSteps(), t = taskSteps();
+    if (o.includes(s)) return `Step ${o.indexOf(s) + 1} of ${o.length}`;
+    if (t.includes(s)) return `Project task ${t.indexOf(s) + 1} of ${t.length}`;
+    return "";
+  };
+  const eb = (s) => `<p class="eyebrow">${IM ? esc(PHASE_NAME[PH[s]] || "") + " · " : ""}${stepLabel(s)}</p>`;
   function setupIntake() {
     IM = S.intake || null;
     if (!IM) return;
     ORDER = IM.sections.map((x) => x.id); LAST = ORDER[ORDER.length - 1];
     STEPS = { 0: "Welcome", 8: "Review & submit", 9: "Submitted" }; PH = {};
-    IM.sections.forEach((x) => { STEPS[x.id] = x.title; PH[x.id] = x.phase; });
+    IM.sections.forEach((x) => { STEPS[x.id] = x.title; PH[x.id] = x.phase; STAGE[x.id] = x.stage || ""; });
+    if (IM.flow === "v2") STEPS[0] = "Confirm your purchase";
   }
   const credSold = () => !IM || IM.cred_sold, rcmSold = () => !!(IM && IM.rcm_sold);
   let ERRSTEP = {};
@@ -301,7 +314,7 @@
   let recapNote = null, recapTimer = null;
   let purchaseAgree = false;
   const recapPanel = () => KUI.recapPanel(S, { note: recapNote, providerLabel: credSold() ? "Providers to credential" : "Providers" });
-  const purchasePanel = () => KUI.purchasePanel(S, { note: recapNote, agree: purchaseAgree });
+  const purchasePanel = () => KUI.purchasePanel(S, { note: recapNote, agree: purchaseAgree, v2: V2() });
   async function saveRecap(confirmed, correction) {
     try { const d = await api("PUT", "/recap-confirm", { confirmed, correction }); absorb(d, false); return true; } catch (e) { toast(e.message); return false; }
   }
@@ -601,8 +614,12 @@
           <button class="btn-link" type="button" data-unpayer="${esc(k)}">Remove</button></div><div class="err" data-err="payers.in_network.${esc(k)}"></div></div>`).join("");
       const cap = (S.recap && S.recap.payer_count) ? +S.recap.payer_count : 0;
       const nSel = Object.keys(sel).length;
-      const title = cap ? `Select ${cap} Payers` : "Insurance plans (payers)";
-      const over = (cap && nSel > cap) ? `<div class="callout payer-over" role="status">You've selected ${nSel} plans, more than the ${cap} payers in your proposal. You can keep these; we'll follow up about the difference.</div>` : "";
+      const nTot = payerCount();
+      const title = V2() ? "Choose your payers" : cap ? `Select ${cap} Payers` : "Insurance plans (payers)";
+      const aeName = (S.project && S.project.ae_name) || "";
+      const capBox = V2() && cap ? `<div class="payer-cap ${nTot >= cap ? "full" : ""}" id="payer-cap" role="status"><b class="pc-count">${nTot} of ${cap} selected</b>
+          <span>Your signed agreement includes <b>${cap}</b> payer${cap === 1 ? "" : "s"}.${nTot >= cap ? ` You've reached that number. To add more, contact your Account Executive${aeName ? " (" + esc(aeName) + ")" : ""}.` : ""}</span></div>` : "";
+      const over = V2() ? ((cap && nTot > cap) ? `<div class="callout payer-over" role="status">You've selected ${nTot} payers, more than the ${cap} in your agreement. Remove ${nTot - cap} to continue, or contact your Account Executive to add more payers to your agreement.</div>` : "") : (cap && nSel > cap) ? `<div class="callout payer-over" role="status">You've selected ${nSel} plans, more than the ${cap} payers in your proposal. You can keep these; we'll follow up about the difference.</div>` : "";
       const topN = cap || 10;
       const mode = get("payers.mode") || (nSel ? "know" : "");
       const rec = get("payers.recommendation") || {};
@@ -619,7 +636,8 @@
             <td>${esc(r.reason)}</td></tr>`).join("")}</tbody></table>
           <p class="hint">${esc(rec.method || "")} Sources: ${(rec.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)} (${esc(s.period)})</a>`).join("; ")}.</p>` : `<p class="muted">We'll rank payers by how many covered people they have in your county, using public CMS and Census data, your practice address and your specialty.</p>`}</div>`;
       return `${editBanner()}${eb(7)}<h1>${title}</h1>
-        ${note(`Pick every plan you want your group and providers enrolled with. ${get("situation.medicare") === "Y" ? "Medicare is enrolled through PECOS; your Medicare contractor is listed under Government. " : ""}${get("situation.medicaid") === "Y" ? "Medicaid managed-care plans need your Medicaid ID first; we'll sequence that for you." : ""}`)}
+        ${capBox}
+        ${note(`${payerCap() ? `Pick up to ${payerCap()} plans you want your group and providers enrolled with.` : "Pick every plan you want your group and providers enrolled with."} ${get("situation.medicare") === "Y" ? "Medicare is enrolled through PECOS; your Medicare contractor is listed under Government. " : ""}${get("situation.medicaid") === "Y" ? "Medicaid managed-care plans need your Medicaid ID first; we'll sequence that for you." : ""}`)}
         ${chips("payers.mode", "How would you like to choose your payers?", [["know", "I know which payers I want"], ["analyze", `Analyze the top ${topN} payers for your specialty in your area`]])}
         ${IM && mode === "analyze" ? text("business.specialty", "Practice specialty", { list: "dl-spec", hint: "Used to rank payers for your specialty (payer selection now comes before Practice identity). You can change it there later." }) + `<datalist id="dl-spec">${(L.specialties || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>` : ""}
         ${recBox}
@@ -680,6 +698,47 @@
   const locN = () => ({ "1": 1, "2": 2, "3": 3, "4": 4, "5+": 4 }[get("practice.location_count") || ""] || 0);
   const ownN = () => +get("owners.count") || 0;
   function ensureList(path, n, mk) { const l = get(path) || []; while (l.length < n) l.push(mk()); set(path, l); return l; }
+  /* v2 step 2: what was confirmed with external data (NPI Registry match, ZIP lookup). Shows only what the customer entered. */
+  function verifyPanel() {
+    const st = get("business.npi_status"), rv = get("npi_review.group");
+    const npi = st === "need" ? ["info", "Group NPI", "None yet. Your team will apply for one as part of your project."]
+      : st === "have" ? (rv && rv.correct === "Y" ? ["ok", "Group NPI", "Confirmed with the NPI Registry"]
+        : rv && rv.correct === "N" ? ["warn", "Group NPI", "Doesn't match the NPI Registry. Your team will review it."]
+        : rv && rv.found ? ["warn", "Group NPI", "Found in the NPI Registry. Please confirm the match below."]
+        : ["todo", "Group NPI", "Enter it and click Look up &amp; fill to check it against the NPI Registry."])
+      : ["todo", "Group NPI", "Tell us whether your group has a Type 2 NPI."];
+    const l = get("locations.0") || {};
+    const addr = l.zip && l.city && l.state ? ["ok", "Primary clinic", `ZIP ${esc(l.zip)} matched to ${esc(l.city)}, ${esc(l.state)}${l.county ? " · " + esc(l.county) + " County" : ""}`]
+      : ["todo", "Primary clinic", "Enter the ZIP to look up the city, state and county."];
+    const icon = { ok: "✓", warn: "!", todo: "•", info: "i" };
+    return `<div class="verify-panel" id="verify-panel"><p class="eyebrow">Checked with external data</p><ul>${[npi, addr].map(([c, k, v]) => `<li class="vp-${c}"><span class="vp-i">${icon[c]}</span><b>${k}</b> <span>${v}</span></li>`).join("")}</ul></div>`;
+  }
+  /* v2 step 5: the official project. The server creates it when steps 1-4 pass; this page only shows it. */
+  function projectView() {
+    const m = S.milestone || {}, pj = S.project, prods = (IM && IM.products) || [];
+    const LBL = { consulting: "Consulting", credentialing: "Credentialing", rcm: "Revenue cycle management (billing)" };
+    if (!m.customer_confirmed_at || !pj) {
+      const todo = [];
+      if (!m.purchase_confirmed) todo.push([0, m.purchase_flagged ? "We're reviewing the purchase details you flagged. Confirm your purchase once it's resolved." : "Confirm your purchase"]);
+      if (!m.identity_basics) todo.push([10, "Finish identity &amp; group information" + ((m.identity_basics_missing || []).length ? `: ${esc(m.identity_basics_missing.slice(0, 4).join(", "))}` : "")]);
+      if (m.payers && m.payers.required && !m.payers.done) todo.push([7, m.payers.over ? `Choose no more than ${m.payers.cap} payers` : "Choose your payers"]);
+      if (!(m.payment && m.payment.done)) todo.push([16, "Pay or skip the first payment"]);
+      return `${editBanner()}${eb(17)}<h1>Almost there</h1>
+        <p class="lead">Your project is created as soon as these steps are done:</p>
+        <ul class="todo-list">${todo.map(([s, t]) => `<li><button class="btn-link" type="button" data-goto="${s}">${t}</button></li>`).join("") || "<li>Finishing up…</li>"}</ul>`;
+    }
+    const tasks = taskSteps().map((s) => `<li>${esc(STEPS[s])}</li>`).join("");
+    return `${editBanner()}<div class="emoji">🎉</div>${eb(17)}<h1>Your project has been created</h1>
+      <div class="project-card" id="project-card">
+        <div class="pc-row"><small>Project number</small><b>${esc(pj.project_code)}</b></div>
+        <div class="pc-row"><small>Created</small><b>${esc((pj.created_at ? new Date(pj.created_at).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : ""))}</b></div>
+        <div class="pc-row"><small>Services</small><b>${esc(prods.map((p) => LBL[p] || p).join(", "))}</b></div>
+        ${pj.ae_name ? `<div class="pc-row"><small>Your Account Executive</small><b>${esc(pj.ae_name)}</b></div>` : ""}
+      </div>
+      <p class="lead">Your Continuant Healthcare Solutions team has been notified. Each service gets a dedicated Lead, and we'll schedule a 30-minute kickoff call to introduce the team, review your scope of work and timeline, and set expectations.</p>
+      ${pj.cc_address ? `<div class="callout"><b>Project email:</b> CC <code>${esc(pj.cc_address)}</code> on emails about this project so they are kept with your project record.</div>` : ""}
+      ${tasks ? `<h3>Next: your project tasks</h3><p>These forms give your team the details to do the work. Answers save automatically, and you can finish them anytime.</p><ol class="task-list">${tasks}</ol>` : ""}`;
+  }
   const IV = {
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
@@ -687,14 +746,21 @@
       const handy = ["IRS EIN letter (CP575 or 147C)", "signed W-9"];
       if (ps.includes("credentialing")) handy.push("lease for each location", "liability insurance certificates", "a bank letter or voided check", "for each provider: license, DEA and state CDS certificates, board certification, malpractice certificate, CV, highest-degree diploma, NPI and CAQH ID");
       if (ps.includes("rcm")) handy.push("your billing contacts", "each provider's NPI and Medicare PTAN", "your clearinghouse name (if you use one)");
-      return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Onboarding</p><h1>Welcome${who}!</h1>
-        <p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. First you'll confirm what you purchased, give us a few identity basics, and take care of your first invoice. After that you're officially a customer, and you can finish the rest anytime.</p>
+      return `${editBanner()}<div class="emoji">👋</div><p class="eyebrow">Onboarding${V2() ? " · " + stepLabel(0) + " · Confirm your purchase" : ""}</p><h1>Welcome${who}!</h1>
+        ${V2() ? `<p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. Five short steps make it official. After that, the remaining details are project tasks you can finish anytime.</p>
+        <ol class="phase-list v2-steps">
+          <li><b>Confirm your purchase</b> <span class="muted">— this page: your project, scope of work and payment terms</span></li>
+          <li><b>Identity &amp; group information</b> <span class="muted">— checked against the national NPI Registry and address data</span></li>
+          ${IM.cred_sold ? `<li><b>Choose your payers</b> <span class="muted">— up to the number in your agreement</span></li>` : ""}
+          <li><b>First payment</b> <span class="muted">(or skip if you don't want the early-pay discount)</span></li>
+          <li><b>Your project is created</b> <span class="muted">— your team is assigned and the project tasks open up</span></li>
+        </ol>` : `<p class="lead">One form for everything we're setting up for you: <b>${esc(IM.products_phrase)}</b>. First you'll confirm what you purchased, give us a few identity basics, and take care of your first invoice. After that you're officially a customer, and you can finish the rest anytime.</p>
         <ol class="phase-list">
           <li><b>Confirm your purchase</b></li>
           <li><b>Identity basics</b></li>
           <li><b>First payment</b> <span class="muted">(or skip if you don't want the early-pay discount)</span></li>
           <li><b>You're officially onboarded</b> <span class="muted">— then the agreement, remaining details, and your products</span></li>
-        </ol>
+        </ol>`}
         ${purchasePanel()}
         ${clarPanel()}
         <p>Most questions are a simple click. You don't have to finish in one sitting: answers save automatically, and you can come back with your private link. Nothing is sent to Continuant Healthcare Solutions until you click <b>Submit</b>, and you can still edit after submitting.</p>
@@ -708,8 +774,9 @@
       syncPrimaryFromNpi();
       const ein = get("situation.ein_registered") === "Y";
       const haveNpi = get("business.npi_status") === "have";
-      return `${editBanner()}${eb(10)}<h1>Identity basics</h1>
-        ${note("Just the basics we need to open your official customer record. You can add owners, additional locations, and documents later.")}
+      return `${editBanner()}${eb(10)}<h1>${V2() ? "Identity &amp; group information" : "Identity basics"}</h1>
+        ${note(V2() ? "We confirm your practice identity against public data: the national NPI Registry (NPPES) for your group NPI, and ZIP / address data for your clinic. Owners, more locations and documents come later as project tasks." : "Just the basics we need to open your official customer record. You can add owners, additional locations, and documents later.")}
+        ${V2() ? verifyPanel() : ""}
         ${sec("Who should we contact?")}
         ${text("contact.name", "Your name", { ac: "name" })}
         <div class="row-2">${text("contact.email", "Email", { type: "email", ac: "email" })}${text("contact.phone", "Phone", { type: "tel", ac: "tel", ph: "(555) 123-4567" })}</div>
@@ -734,7 +801,16 @@
         ${pay.status === "skipped" ? `<div class="callout">You chose to skip payment for now. Your Continuant Healthcare Solutions team will send the invoice later.</div>` : ""}`;
     },
     15() { return baaView(); },
+    17() { return projectView(); },
     11() {
+      if (V2()) {
+        return `${editBanner()}${eb(11)}<h1>Practice details</h1>
+        ${note("Your contact, legal name, DBA and group NPI are already on file from step 2. A few more details about the business:")}
+        ${chips("business.entity_type", "Entity type", opt("business.entity_type"), { small: true })}
+        ${get("business.dba_yn") === "Y" ? uploadBox("dba_proof", "Proof of DBA", "Assumed-name certificate or state filing.") : ""}
+        ${text("business.specialty", "Practice specialty", { list: "dl-spec" })}
+        <datalist id="dl-spec">${(L.specialties || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+      }
       return `${editBanner()}${eb(11)}<h1>Practice identity</h1>
         ${note("We ask for these once and use them for every part of your project.")}
         ${sec("Who should we contact?")}
@@ -994,6 +1070,18 @@
     catch (e) { toast(e.message); } finally { loadPayers.pending = null; }
   }
 
+  /* v2 step 3: payers chosen (selected + "other" lines) vs. the number purchased in the signed agreement. */
+  function payerCount() {
+    const sel = get("payers.selected") || {};
+    const other = String(get("payers.other") || "").split(/[\n;,]+/).filter((x) => x.trim() && !/^n\/?a$/i.test(x.trim())).length;
+    return Object.keys(sel).length + other;
+  }
+  const payerCap = () => (V2() && S.recap && S.recap.payer_count ? +S.recap.payer_count : 0);
+  function capCheckboxes() {
+    const cap = payerCap(); if (!cap) return;
+    const full = payerCount() >= cap;
+    document.querySelectorAll("input[data-payer]").forEach((el) => { if (!el.checked) { el.disabled = full; el.closest("label, tr")?.classList.toggle("at-cap", full); } });
+  }
   function stillNeededBanner() {
     const items = S.still_needed || [];
     const baaBlock = items.some((x) => x.path === "baa.signed");
@@ -1028,16 +1116,17 @@
     if (npiLocPendingSave) { npiLocPendingSave = false; dirty = true; saveNow(); }
     if (step === 4 || step === 10 || step === 13) maybeFillPrimaryCounty();
     if (IM && step === 15) baaAfterRender();
+    if (step === 7) capCheckboxes();
     $("#step-name").textContent = STEPS[step];
-    $("#step-count").textContent = inSec(step) ? `Section ${rank(step)} of ${ORDER.length}` : "";
+    $("#step-count").textContent = inSec(step) ? stepLabel(step) : (V2() && step === 0 ? stepLabel(0) : "");
     paintProgress();
     $("#nav").classList.toggle("hidden", step === DONE || (!editable() && step === 15));
     $("#back").style.visibility = step === 0 ? "hidden" : "visible";
-    $("#next").textContent = step === 0 ? "Let's start" : step === LAST ? "Review" : "Next";
+    $("#next").textContent = step === 0 ? (V2() ? "Confirm & continue" : "Let's start") : step === LAST ? "Review" : (V2() && step === 17 ? "Start project tasks" : "Next");
     $("#next").classList.toggle("hidden", step === REVIEW);
     $("#later").classList.toggle("hidden", step >= REVIEW);
     const skip = $("#skip");
-    if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === 16 || step === REVIEW || step === DONE);
+    if (skip) skip.classList.toggle("hidden", !editable() || step === 0 || step === 16 || step === 17 || step === REVIEW || step === DONE);
     const rev = $("#review-jump");
     if (rev) rev.classList.toggle("hidden", !editable() || step === 0 || step === REVIEW || step === DONE);
     refreshErrors();
@@ -1301,6 +1390,11 @@
     }
     if (el.dataset.payer) {
       const sel = get("payers.selected") || {};
+      if (el.checked && payerCap() && payerCount() >= payerCap()) {
+        el.checked = false;
+        toast(`Your agreement includes ${payerCap()} payers. Remove one first, or contact your Account Executive to add more.`);
+        return;
+      }
       if (el.checked) sel[el.dataset.payer] = { name: el.dataset.pname, group: el.dataset.pgroup, states: (el.dataset.pstate || "").split(",").filter(Boolean), stedi_payer_id: el.dataset.pid, in_network: "" };
       else delete sel[el.dataset.payer];
       set("payers.selected", sel); dirty = true; await saveNow(); render(true); return;
@@ -1374,7 +1468,7 @@
     if (t.dataset.payerrecs) return payerRecs(t);
     if (t.dataset.payerrecsAll) {
       const rec = get("payers.recommendation") || {}, sel = get("payers.selected") || {};
-      (rec.results || []).forEach((r) => { if (!sel[r.key]) sel[r.key] = { name: r.name, group: "Recommended · " + r.type, states: [rec.inputs.state].filter(Boolean), stedi_payer_id: r.stedi_payer_id || "", in_network: "" }; });
+      (rec.results || []).forEach((r) => { if (payerCap() && Object.keys(sel).length >= payerCap()) return; if (!sel[r.key]) sel[r.key] = { name: r.name, group: "Recommended · " + r.type, states: [rec.inputs.state].filter(Boolean), stedi_payer_id: r.stedi_payer_id || "", in_network: "" }; });
       set("payers.selected", sel); dirty = true; await saveNow(); render(true); return;
     }
     if (t.dataset.innet) { const sel = get("payers.selected") || {}; if (sel[t.dataset.innet]) sel[t.dataset.innet].in_network = t.dataset.val; dirty = true; await saveNow(); render(true); return; }

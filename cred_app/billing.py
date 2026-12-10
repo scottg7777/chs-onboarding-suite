@@ -151,12 +151,17 @@ def classify_line(item: dict) -> str:
 
 
 def line_amount_cents(item: dict) -> int:
+    """Signed price of a Qwilr line. line_total is what was signed (already discounted); without it, qty x unit_price
+    less a per-line discount (discount_percent, or a discount / discount_amount in dollars)."""
     if item.get("line_total") is not None:
         return _cents(item["line_total"])
     try:
-        return _cents(float(item.get("qty") or 0) * float(item.get("unit_price") or 0))
+        gross = float(item.get("qty") or 0) * float(item.get("unit_price") or 0)
+        pct = float(item.get("discount_percent") or 0)
+        off = float(item.get("discount_amount") or item.get("discount") or 0)
     except (TypeError, ValueError):
         return 0
+    return max(0, _cents(gross * (1 - pct / 100) - off))
 
 
 def classify_lines(items: list) -> dict:

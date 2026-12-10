@@ -9,21 +9,24 @@ from copy import deepcopy
 from typing import Any
 
 LARGE_CLEAR_LIMIT = 20
+# Keyed collections the wizard always sends whole (the customer's current selection). A present value replaces the stored
+# one, so un-checking a payer is saved; a key that is absent is still left unchanged (merge-only everywhere else).
+REPLACE_PATHS = {("payers", "selected")}
 
 
 def merge_answers(current: dict, patch: Any) -> dict:
     """Return a new answers dict: `current` updated by `patch`. Lists and scalars
-    in the patch replace the value at that key; nested dicts are merged key-by-key."""
+    in the patch replace the value at that key; nested dicts are merged key-by-key (except REPLACE_PATHS)."""
     if not isinstance(patch, dict) or not patch:
         return deepcopy(current if isinstance(current, dict) else {})
     return _merge(current if isinstance(current, dict) else {}, patch)
 
 
-def _merge(cur: dict, patch: dict) -> dict:
+def _merge(cur: dict, patch: dict, path: tuple = ()) -> dict:
     out = deepcopy(cur)
     for k, v in patch.items():
-        if k in cur and isinstance(cur[k], dict) and isinstance(v, dict):
-            out[k] = _merge(cur[k], v)
+        if k in cur and isinstance(cur[k], dict) and isinstance(v, dict) and path + (k,) not in REPLACE_PATHS:
+            out[k] = _merge(cur[k], v, path + (k,))
         else:
             out[k] = deepcopy(v)
     return out

@@ -64,8 +64,33 @@ def base_url() -> str:
     return (os.environ.get("GENESIS_API_BASE") or "").strip().rstrip("/") + "/"
 
 
+# Production Genesis is READ-ONLY for this app: writes go only to hosts on this allow-list (config: GENESIS_ALLOWED_HOSTS,
+# comma-separated; default = the demo API). A base URL on any other host leaves the push unconfigured, so nothing is sent.
+DEMO_HOST = "genesis-demo.chs.continuant.com"
+
+
+def allowed_hosts() -> set[str]:
+    raw = os.environ.get("GENESIS_ALLOWED_HOSTS") or DEMO_HOST
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def base_host() -> str:
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit((os.environ.get("GENESIS_API_BASE") or "").strip())
+    except ValueError:
+        return ""
+    return (u.hostname or "").lower() if u.scheme == "https" else ""
+
+
+def host_allowed() -> bool:
+    h = base_host()
+    return bool(h) and h in allowed_hosts()
+
+
 def configured() -> bool:
-    return bool((os.environ.get("GENESIS_API_TOKEN") or "").strip() and (os.environ.get("GENESIS_API_BASE") or "").strip())
+    return bool((os.environ.get("GENESIS_API_TOKEN") or "").strip() and (os.environ.get("GENESIS_API_BASE") or "").strip()
+                and host_allowed())
 
 
 def force_test() -> bool:
@@ -343,10 +368,12 @@ def process_one(row: dict) -> str:
         db.execute("UPDATE genesis_outbox SET status = 'done', last_error = 'skipped: test record', done_at = ?, updated_at = ? WHERE id = ?",
                    (t, t, row["id"]))
         return "done"
-    if not configured():       # no credentials on this server: wait without using up attempts
+    if not configured():       # no credentials on this server (or a non-demo host): wait without using up attempts
         nxt = iso(now() + dt.timedelta(minutes=10))
-        db.execute("UPDATE genesis_outbox SET status = 'pending', last_error = 'not configured', next_attempt_at = ?, updated_at = ? WHERE id = ?",
-                   (nxt, t, row["id"]))
+        why = "blocked: GENESIS_API_BASE host is not in GENESIS_ALLOWED_HOSTS (production Genesis is read-only)" \
+            if (os.environ.get("GENESIS_API_BASE") or "").strip() and not host_allowed() else "not configured"
+        db.execute("UPDATE genesis_outbox SET status = 'pending', last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?",
+                   (why, nxt, t, row["id"]))
         return "pending"
     attempts = int(row.get("attempts") or 0) + 1
     try:
@@ -428,7 +455,7 @@ def stop_worker() -> None:
 
 # ------------------------------------------------------------------ admin helpers (no field values, no payloads)
 def public_row(r: dict | None) -> dict:
-    base = {"configured": configured(), "max_attempts": MAX_ATTEMPTS}
+    base = {"configured": configured(), "host_allowed": host_allowed(), "max_attempts": MAX_ATTEMPTS}
     if not r:
         return {**base, "status": "none", "label": "Not queued yet"}
     labels = {"pending": "Queued", "sending": "Sending", "done": "Synced to Genesis", "failed": "Failed"}

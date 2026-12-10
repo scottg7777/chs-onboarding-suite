@@ -98,12 +98,12 @@ def test_multi_product_deal_gets_one_link_ordered_phases_and_no_duplicate_questi
         im = st["intake"]
         ids = [s["id"] for s in im["sections"] if s["id"] != 15]          # 15 = BAA (when a BAA template is loaded): tests/test_baa.py
         phases = [s["phase"] for s in im["sections"] if s["id"] != 15]
-        assert [i for i in ids if i != 15][:7] == [10, 16, 7, 11, 12, 13, 14]                       # purchase + identity basics + first payment, then remaining identity
+        assert [i for i in ids if i != 15][:8] == [10, 7, 16, 17, 11, 12, 13, 14]                   # onboarding v2: identity, payers, first payment, project created; then project tasks
         prod = [s["phase"] for s in im["sections"] if s["phase"] in ("consulting", "credentialing", "rcm") and s["id"] != 7]  # 7 = payers, shown as step 3 (t380u)
         assert prod == sorted(prod, key=["consulting", "credentialing", "rcm"].index)   # consulting -> cred -> rcm
         full = [s["id"] for s in im["sections"]]
         if 15 in full:
-            assert full.index(16) < full.index(15) < full.index(11)     # BAA after the payment gate, before remaining identity
+            assert full.index(17) < full.index(15) < full.index(11)     # BAA is the first project task (after Project created)
         assert [p["phase"] for p in im["phases"]] == ["consulting", "credentialing", "rcm"]
         # duplicates: every RCM identity question is answered by Section 1 (no rcm.group.legal_name etc.)
         errs = st["errors"]
@@ -141,7 +141,7 @@ def test_identity_saved_once_flows_to_rcm_record_and_submit_completes_phases():
         c = httpx.Client(base_url=BASE, timeout=60)
         tok = _tok(out)
         st = c.get(f"/cred/api/f/{tok}").json()
-        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [10, 16, 11, 12, 13, 14, 31, 32, 33, 34, 6]
+        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [10, 16, 17, 11, 12, 13, 14, 31, 32, 33, 34, 6]
         a = dict(IDENTITY)
         a["providers"] = {"list": [{"uid": "bbbbbb1", "first": "Pat", "last": "Provider", "npi": NPI_P, "medicare_ptan": "N/A"}]}
         rp = {k: dict(v) for k, v in RCM_PART.items()}
@@ -210,7 +210,7 @@ def test_consulting_only_deal():
         c = httpx.Client(base_url=BASE, timeout=60)
         tok = _tok(out)
         st = c.get(f"/cred/api/f/{tok}").json()
-        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [10, 16, 11, 12, 13, 14, 21]
+        assert [s["id"] for s in st["intake"]["sections"] if s["id"] != 15] == [10, 16, 17, 11, 12, 13, 14, 21]
         st = c.put(f"/cred/api/f/{tok}/answers", json={"answers": {"consulting": {"focus": "revenue", "goals": "Grow", "timeline": "90 days",
                                                                                    "stakeholders": "Owner"}}, "step": 21}).json()
         assert st["answers"]["consulting"]["focus"] == "revenue" and not [k for k in st["errors"] if k.startswith("consulting.")]

@@ -136,14 +136,31 @@ def payment_status(payments: dict | None, it: dict | None) -> dict:
     return {"code": "none", "label": "No invoice yet", "done": False, "at": None, "skipped": False}
 
 
+def payer_status(it: dict | None, a: dict, recap: dict | None) -> dict:
+    """Onboarding v2 step 3: payers to enroll with, limited to the number purchased in the signed Qwilr agreement.
+    Only asked when Credentialing is sold (otherwise not required)."""
+    required = bool((it or {}).get("sold_credentialing"))
+    py = a.get("payers") if isinstance(a.get("payers"), dict) else {}
+    sel = py.get("selected") if isinstance(py.get("selected"), dict) else {}
+    other = [x for x in re.split(r"[\n;,]+", str(py.get("other") or "")) if x.strip() and x.strip().upper() not in ("N/A", "NA")]
+    n = len(sel) + len(other)
+    cap = (recap or {}).get("payer_count")
+    cap = int(cap) if isinstance(cap, (int, float)) and cap > 0 else None
+    over = bool(cap and n > cap)
+    return {"required": required, "selected": n, "cap": cap, "over": over, "done": (not required) or (n > 0 and not over)}
+
+
 def snapshot(it: dict, a: dict, recap: dict | None, payments: dict | None, tin_on_file: bool) -> dict:
     """Public milestone status (no field values, no tokens)."""
+    from . import projects
     ensure_schema()
     it = it or {}
     purch = purchase_status(recap)
     ident_ok = basics_complete(a, tin_on_file)
     pay = payment_status(payments, it)
-    gate = bool(purch["confirmed"] and ident_ok and pay["done"])
+    payers = payer_status(it, a, recap)
+    v2 = projects.flow_v2(it)
+    gate = bool(purch["confirmed"] and ident_ok and pay["done"] and (payers["done"] or not v2))
     confirmed_at = it.get("customer_confirmed_at")
     return {
         "purchase_confirmed": purch["confirmed"],
@@ -156,6 +173,8 @@ def snapshot(it: dict, a: dict, recap: dict | None, payments: dict | None, tin_o
             "status": pay["code"], "label": pay["label"], "done": pay["done"],
             "at": pay["at"], "skipped": pay["skipped"],
         },
+        "payers": payers,
+        "flow": "v2" if v2 else "v1",
         "gate_ready": gate,
         "customer_confirmed": bool(confirmed_at),
         "customer_confirmed_at": confirmed_at,
@@ -172,6 +191,12 @@ def maybe_confirm(it: dict, snap: dict) -> dict:
     if it.get("customer_confirmed_at"):
         snap["customer_confirmed"] = True
         snap["customer_confirmed_at"] = it["customer_confirmed_at"]
+        try:
+            from . import projects
+            if projects.flow_v2(it):
+                projects.refresh_after_payment(it)    # no-op unless the intake already has a v2 project (never backfills)
+        except Exception:
+            pass
         return snap
     ts = intake.iso(intake.now())
     db.execute("UPDATE intake_deals SET customer_confirmed_at = ?, updated_at = ? WHERE id = ? AND customer_confirmed_at IS NULL",
@@ -179,7 +204,14 @@ def maybe_confirm(it: dict, snap: dict) -> dict:
     row = intake.by_id(it["id"])
     snap["customer_confirmed"] = True
     snap["customer_confirmed_at"] = (row or {}).get("customer_confirmed_at") or ts
-    # Hand off to Genesis. Only writes an outbox row (idempotent per intake); the worker thread does the network call.
+    # Step 5: the official project (Projects DB row + internal "assign Leads" notification + QuickBooks queue).
+    try:
+        from . import projects
+        if projects.flow_v2():
+            projects.create_official(row or it)
+    except Exception:
+        pass
+    # Step 6: hand off to Genesis. Only writes an outbox row (idempotent per intake); the worker thread does the network call.
     try:
         from . import genesis
         genesis.enqueue(row or it)
@@ -195,11 +227,17 @@ def mark_payment_skipped(it: dict) -> None:
                (ts, ts, it["id"]))
 
 
-def mark_purchase_flagged(it: dict) -> None:
+def mark_purchase_flagged(it: dict, correction: str = "") -> None:
     ensure_schema()
     ts = intake.iso(intake.now())
     db.execute("UPDATE intake_deals SET purchase_flagged_at = COALESCE(purchase_flagged_at, ?), updated_at = ? WHERE id = ?",
                (ts, ts, it["id"]))
+    try:
+        from . import projects
+        if projects.flow_v2():
+            projects.queue_purchase_flag(intake.by_id(it["id"]) or it, correction)   # flags the issue to the AE + PM
+    except Exception:
+        pass
 
 
 def feed_fields(it: dict, a: dict, recap: dict | None, payments: dict | None, tin_on_file: bool) -> dict:

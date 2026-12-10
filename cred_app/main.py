@@ -33,7 +33,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, 
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import baa, billing, db, exports, genesis, intake, lookups, matched_records as mrec, npi_review, payer_recs, tasks as taskgen
+from . import baa, billing, db, exports, genesis, intake, lookups, matched_records as mrec, npi_review, payer_recs, projects, tasks as taskgen
+from . import qb  # noqa: E402
 from suite.answer_merge import LARGE_CLEAR_LIMIT, merge_answers, nonempty_leaves, removed_leaves
 from .validation import (UPLOAD_LABELS, CHOICES, CREDENTIALS, DAYS, DISCLOSURE_KEYS, DISCLOSURES, LABELS, MAX_PROVIDERS, SECURE_KINDS, STATES, account_valid, dob_valid,
                          is_na, norm_npi, norm_phone, routing_valid, ssn_valid, step_of, tin_valid, validate)
@@ -619,6 +620,11 @@ def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
         errs = intake.unified_errors(it, intake.enrich_answers(it, a), errs, ups, "business.tin" in sec, today_local())
         if baa.enabled() and baa.required() and not baa.current(it["id"]):
             errs["baa.signed"] = "Please review and sign the Business Associate Agreement."
+        if it.get("sold_credentialing") and projects.flow_v2(it):
+            from . import milestone
+            ps = milestone.payer_status(it, a, recap_public(sub_id))
+            if ps["over"]:
+                errs["payers.selected"] = _payer_cap_msg(ps["selected"], ps["cap"])
     if extra_errors:
         errs.update(extra_errors)
     if it:
@@ -717,7 +723,7 @@ def public_state(row: dict, request: Request, extra_errors: dict | None = None) 
             "clarifications": clarifications(row["id"], customer_only=True), "matched_records": matched_records_for(row["id"]),
             "matched_locations": matched_locations_for(row["id"]), "recap": recap_public(row["id"]),
             "payments": payments_public(row["id"]), "lookups": {"usps": lookups.usps_enabled()},
-            "milestone": _milestone_public(row["id"], it, a), **ev}
+            "milestone": _milestone_public(row["id"], it, a), "project": projects.customer_view(it) if it else None, **ev}
 
 
 def matched_records_for(sub_id: int) -> list[dict]:
@@ -860,6 +866,13 @@ def admin_page(request: Request):
     return _page("admin.html")
 
 
+@app.get("/admin/projects")
+def admin_projects_page(request: Request):
+    """Staff-only Projects grid (the page itself holds no data; every API call needs the admin session)."""
+    limit(request, "page")
+    return _page("projects.html")
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def robots():
     return "User-agent: *\nDisallow: /\n"
@@ -933,6 +946,7 @@ async def put_answers(request: Request, token: str):
     st = body.get("step")
     it = intake.by_host(row["id"])
     step = st if isinstance(st, int) and (st in intake.VALID_STEPS if it else 0 <= st <= 8) else None
+    cap_msg = _payer_cap_guard(row["id"], it, a)
     save_answers_db(row, a, step, actor="customer")
     if body.get("skip") is True:
         mark_step_skipped(row["id"], step if step is not None else row.get("current_step"))
@@ -942,7 +956,7 @@ async def put_answers(request: Request, token: str):
         save_practice_locations(row["id"], a.get("practice_locations_selected"), a.get("practice_locations_other"))
     sens = body.get("sensitive") if isinstance(body.get("sensitive"), dict) else {}
     rejected = save_secure(_row(row["id"]), sens, today_local()) if sens else []
-    extra = {}
+    extra = {"payers.selected": cap_msg} if cap_msg else {}
     msgs = {"tin": "TIN / EIN should be 9 digits, like 12-3456789.", "ssn": "That SSN doesn't look valid (9 digits).",
             "dob": "Enter a valid date of birth (age 18 to 100).", "routing": "Routing numbers are 9 digits and must pass the ABA check.",
             "account": "Account numbers are 4 to 17 digits.", "home_street": "Enter the street address."}
@@ -959,6 +973,41 @@ async def put_answers(request: Request, token: str):
     out = public_state(_row(row["id"]), request, extra or None)
     out["sens_rejected"] = rejected
     return out
+
+
+def _payer_cap(sub_id: int) -> int | None:
+    cap = (recap_public(sub_id) or {}).get("payer_count")
+    return int(cap) if isinstance(cap, (int, float)) and cap > 0 else None
+
+
+def _payer_cap_msg(n: int, cap: int) -> str:
+    return (f"You've selected {n} of the {cap} payers in your agreement. Remove {n - cap} to continue, or contact your "
+            f"Account Executive to add more payers to your agreement.")
+
+
+def _payer_cap_guard(sub_id: int, it: dict | None, a: dict) -> str | None:
+    """Onboarding v2 step 3: never let a save grow the payer selection past the number purchased in the signed agreement.
+    Additions past the cap are dropped (existing selections are never removed by the server)."""
+    if not it or not it.get("sold_credentialing") or not projects.flow_v2(it):
+        return None
+    py = a.get("payers")
+    if not isinstance(py, dict) or not isinstance(py.get("selected"), dict):
+        return None
+    cap = _payer_cap(sub_id)
+    new = py["selected"]
+    if not cap or len(new) <= cap:
+        return None
+    old_a, _ = load_answers(sub_id)
+    old = ((old_a.get("payers") or {}).get("selected") or {}) if isinstance(old_a.get("payers"), dict) else {}
+    if len(new) <= len(old):
+        return None                                     # trimming an older over-cap selection is always allowed
+    keep = {k: v for k, v in new.items() if k in old}
+    for k, v in new.items():
+        if len(keep) >= cap:
+            break
+        keep.setdefault(k, v)
+    py["selected"] = keep
+    return _payer_cap_msg(len(new), cap)
 
 
 def intake_after_save(it: dict, a: dict, sens: dict, rejected: list[str]) -> None:
@@ -2124,6 +2173,8 @@ async def sync_provision(request: Request):
         raise HTTPException(400, "Credentialing Kickoff links are only created when the Deal purchased Credentialing.")
     out = provision_core(request, b)
     it = intake_ensure(request, b, cred_sub_id=out["id"], create=(not out["existing"] or bool(b.get("intake"))) and b.get("unified") is not False)
+    if it and (b.get("ae_name") or b.get("ae_email")):
+        projects.set_team(it, b.get("ae_name"), b.get("ae_email"))       # AE = HubSpot deal owner (optional, merge-only)
     return _with_intake(request, out, it)
 
 
@@ -3091,3 +3142,214 @@ async def migration_import(request: Request):
 
 
 # (one-time secure transfer endpoint used for the 2026-11-30 migration was removed after it succeeded)
+
+
+# --------------------------------------------------------------------------- onboarding v2: Projects DB (steps 5, 7, 8, 9)
+STAFF_RE = re.compile(r"[^A-Za-z0-9 .,'@_-]")
+
+
+def _actor(request: Request) -> str:
+    """The admin session is one shared staff password, so the grid sends the signed-in person's name (X-Staff-Name)."""
+    name = STAFF_RE.sub("", (request.headers.get("x-staff-name") or "").strip())[:60]
+    return f"staff:{name}" if name else "staff"
+
+
+def _project_or_404(pid: int) -> dict:
+    d = projects.detail(pid)
+    if not d:
+        raise HTTPException(404, "Project not found.")
+    return d
+
+
+@app.get("/api/admin/projects")
+def admin_projects(request: Request):
+    require_admin(request)
+    return {"rows": projects.list_rows(), "columns": list(projects.GRID_COLUMNS), "editable": list(projects.EDITABLE),
+            "statuses": projects.STATUSES, "products": list(projects.PRODUCTS), "config": projects.config_view()}
+
+
+@app.get("/api/admin/projects.csv")
+def admin_projects_csv(request: Request):
+    require_admin(request)
+    return Response(projects.csv_text(projects.list_rows()), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="projects-{today_local().isoformat()}.csv"'})
+
+
+@app.get("/api/admin/projects/{pid}")
+def admin_project(request: Request, pid: int):
+    require_admin(request)
+    return _project_or_404(pid)
+
+
+@app.post("/api/admin/projects")
+async def admin_project_add(request: Request):
+    require_admin(request)
+    b = await _json(request)
+    try:
+        row = projects.add(b.get("fields") if isinstance(b.get("fields"), dict) else {}, _actor(request))
+    except projects.GridError as exc:
+        raise HTTPException(400, str(exc))
+    return _project_or_404(row["id"])
+
+
+@app.patch("/api/admin/projects/{pid}")
+async def admin_project_patch(request: Request, pid: int):
+    """Merge-only cell edits: only the keys in fields change. if_updated_at (optional) refuses stale edits with 409."""
+    require_admin(request)
+    b = await _json(request)
+    f = b.get("fields") if isinstance(b.get("fields"), dict) else {}
+    if not f:
+        raise HTTPException(400, "Nothing to change.")
+    try:
+        projects.patch(pid, f, _actor(request), b.get("if_updated_at") if isinstance(b.get("if_updated_at"), str) else None)
+    except KeyError:
+        raise HTTPException(404, "Project not found.")
+    except projects.GridError as exc:
+        if str(exc) == "conflict":
+            raise HTTPException(409, "Someone else changed this row. Reload to see the latest values.")
+        raise HTTPException(400, str(exc))
+    return _project_or_404(pid)
+
+
+@app.delete("/api/admin/projects/{pid}")
+def admin_project_delete(request: Request, pid: int, confirm: str = ""):
+    require_admin(request)
+    if confirm != "DELETE":
+        raise HTTPException(400, "Add confirm=DELETE to delete a project row.")
+    if not projects.delete(pid, _actor(request)):
+        raise HTTPException(404, "Project not found.")
+    return {"deleted": pid}
+
+
+@app.get("/api/admin/project-settings")
+def admin_project_settings(request: Request):
+    require_admin(request)
+    return projects.config_view()
+
+
+@app.put("/api/admin/project-settings")
+async def admin_project_settings_put(request: Request):
+    require_admin(request)
+    b = await _json(request)
+    for k, v in b.items():
+        if k in projects.CONFIG_KEYS and isinstance(v, str):
+            v = v.strip()[:20000] if k in projects.TEXT_SETTINGS else v.strip()[:400 if k in projects.LIST_SETTINGS else 200]
+            if k in projects.LIST_SETTINGS:
+                bad = [x for x in re.split(r"[,;\s]+", v) if x and x != "*" and not projects.EMAIL_RE.match(x)]
+                if bad:
+                    raise HTTPException(400, f"{k}: not a valid email address: {bad[0][:60]}")
+            elif v and k not in projects.TEXT_SETTINGS and not k.endswith("_name") and not projects.EMAIL_RE.match(v):
+                raise HTTPException(400, f"{k}: not a valid email address.")
+            projects.set_setting(k, v)
+            audit(None, "admin", "setting_changed", k)
+    return projects.config_view()
+
+
+@app.get("/api/admin/quickbooks-queue")
+def admin_quickbooks_queue(request: Request, status: str = "pending"):
+    require_admin(request)
+    return {"queue": qb.pending(include_blocked=True), "config": projects.config_view()["quickbooks"]}
+
+
+@app.get("/api/sync/projects")
+def sync_projects(request: Request):
+    require_sync(request)
+    return {"projects": projects.sync_feed()}
+
+
+@app.get("/api/sync/project-notifications")
+def sync_project_notifications(request: Request, status: str = "queued"):
+    require_sync(request)
+    return {"notifications": projects.notifications(status if status in ("queued", "delivered", "cancelled") else "queued")}
+
+
+@app.post("/api/sync/project-notifications/ack")
+async def sync_project_notifications_ack(request: Request):
+    require_sync(request)
+    b = await _json(request)
+    return {"acknowledged": projects.ack_notifications(b.get("ids") if isinstance(b.get("ids"), list) else [], s(b.get("delivered_by"), 80))}
+
+
+@app.post("/api/sync/project-messages")
+async def sync_project_messages(request: Request):
+    """Project email repository ingest: parsed messages (from, to, cc, subject, date, snippet, message_id) filed by +proj-<id>."""
+    require_sync(request)
+    b = await _json(request)
+    msgs = b.get("messages") if isinstance(b.get("messages"), list) else ([b] if b.get("message_id") else [])
+    return projects.ingest(msgs, s(b.get("source"), 40) or "api")
+
+
+@app.post("/api/sync/project-staff")
+async def sync_project_staff(request: Request):
+    """Known staff list for Lead matching (the box pushes customers.db resources: name + email only)."""
+    require_sync(request)
+    b = await _json(request)
+    if not isinstance(b.get("staff"), list):
+        raise HTTPException(400, "staff must be a list of {name, email}.")
+    return {"ok": True, "count": projects.set_staff(b["staff"])}
+
+
+@app.post("/api/sync/project-team")
+async def sync_project_team(request: Request):
+    """AE (HubSpot deal owner) for a deal's intake / project. Merge-only: never overwrites a value staff already set."""
+    require_sync(request)
+    b = await _json(request)
+    it = None
+    if isinstance(b.get("intake_id"), int):
+        it = intake.by_id(b["intake_id"])
+    if not it and isinstance(b.get("deal_id"), int):
+        it = db.one("SELECT * FROM intake_deals WHERE deal_id = ?", (b["deal_id"],))
+    if not it and s(b.get("hubspot_deal_id"), 30):
+        it = db.one("SELECT * FROM intake_deals WHERE hubspot_deal_id = ?", (s(b.get("hubspot_deal_id"), 30),))
+    if not it:
+        raise HTTPException(404, "No intake for that deal.")
+    projects.set_team(it, b.get("ae_name"), b.get("ae_email"))
+    return {"intake_id": it["id"], "project": projects.public_row(projects.by_intake(it["id"]))}
+
+
+@app.get("/api/sync/quickbooks-queue")
+def sync_quickbooks_queue(request: Request):
+    """Alias of /api/sync/qb/pending (kept for the first draft of the box job)."""
+    require_sync(request)
+    return {"queue": qb.pending()}
+
+
+# ---- QuickBooks queue for the connector sync job (bearer CRED_SYNC_TOKEN). The suite never calls QuickBooks itself.
+@app.get("/api/sync/qb/pending")
+def sync_qb_pending(request: Request, include_blocked: int = 0, include_test: int = 1):
+    require_sync(request)
+    return {"items": qb.pending(include_blocked=bool(include_blocked), include_test=bool(include_test))}
+
+
+@app.get("/api/sync/qb/items/{qid}")
+def sync_qb_item(request: Request, qid: int):
+    require_sync(request)
+    r = qb.item(qid)
+    if not r:
+        raise HTTPException(404, "No such QuickBooks queue item.")
+    return r
+
+
+@app.post("/api/sync/qb/items/{qid}/synced")
+async def sync_qb_synced(request: Request, qid: int):
+    require_sync(request)
+    b = await _json(request)
+    try:
+        return qb.mark_synced(qid, s(b.get("qbo_id"), 64), s(b.get("doc_number"), 40), bool(b.get("matched_existing")),
+                              "sync:" + (s(b.get("by"), 60) or "qbo-connector"))
+    except KeyError:
+        raise HTTPException(404, "No such QuickBooks queue item.")
+    except qb.QBError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/sync/qb/items/{qid}/failed")
+async def sync_qb_failed(request: Request, qid: int):
+    require_sync(request)
+    b = await _json(request)
+    try:
+        return qb.mark_failed(qid, s(b.get("error"), 1000), "sync:" + (s(b.get("by"), 60) or "qbo-connector"))
+    except KeyError:
+        raise HTTPException(404, "No such QuickBooks queue item.")
+    except qb.QBError as e:
+        raise HTTPException(409, str(e))

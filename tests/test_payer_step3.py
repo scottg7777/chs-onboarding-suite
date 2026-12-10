@@ -6,10 +6,12 @@ def _ord(**kw):
 
 
 def test_payer_step_is_third_when_credentialing_sold():
+    # Onboarding v2 (t455u): purchase (0) -> identity (10) -> payers (7) -> first payment (16) -> project created (17).
+    # Payers is customer step 3 (section index 1 after the welcome page). ONBOARDING_FLOW=v1 keeps the old [10, 16, 7] order.
     for it in ({"sold_credentialing": 1}, {"sold_credentialing": 1, "sold_rcm": 1}, {"sold_credentialing": 1, "sold_consulting": 1}):
         o = intake.section_order(it)
-        assert o[2] == 7 and o.count(7) == 1
-        assert o[:2] == [10, 16]
+        assert o[1] == 7 and o.count(7) == 1
+        assert o[:4] == [10, 7, 16, 17]
         assert all(s in o for s in (1, 2, 3, 4, 5, 6))
 
 

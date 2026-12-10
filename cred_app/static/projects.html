@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Projects · Continuant Healthcare Solutions</title><link rel="stylesheet" href="/cred/static/base.css"><link rel="stylesheet" href="/cred/static/app.css"><link rel="icon" type="image/svg+xml" href="/suite-static/brand/favicon.svg"><link rel="stylesheet" href="/suite-static/brand/brand.css"><link rel="stylesheet" href="/cred/static/projects.css"></head>
+<body class="pg">
+<header class="topbar"><div class="topbar-inner wide"><div class="brand"><div class="brand-mark" aria-hidden="true"></div><div>Projects<small>Continuant Healthcare Solutions · staff only</small></div></div>
+<div class="pg-top"><label class="pg-me">Your name <input id="me" type="text" maxlength="60" placeholder="for the change log"></label><a class="btn btn-ghost btn-small" href="/cred/admin">Credentialing admin</a><button class="btn btn-ghost btn-small hidden" id="logout" type="button">Sign out</button></div></div></header>
+<main class="pg-main">
+<div class="card hidden" id="login"><div class="emoji">🔐</div><h1>Team sign-in</h1><p class="lead">For Continuant Healthcare Solutions staff only.</p>
+<form id="login-form"><div class="field"><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit">Sign in</button><div class="msg bad" id="login-msg"></div></form></div>
+<section id="grid-wrap" class="hidden">
+ <div class="pg-toolbar">
+  <input id="q" type="search" placeholder="Search all columns" aria-label="Search">
+  <select id="f-status" aria-label="Filter by status"><option value="">All statuses</option></select>
+  <select id="f-product" aria-label="Filter by product"><option value="">All products</option><option value="consulting">Consulting</option><option value="credentialing">Credentialing</option><option value="rcm">RCM</option><option value="__leads">Leads needed</option></select>
+  <label class="pg-chk"><input type="checkbox" id="f-test"> Show test rows</label>
+  <span class="pg-spacer"></span>
+  <span class="pg-count" id="count"></span>
+  <button class="btn btn-ghost btn-small" id="settings-btn" type="button">Settings</button>
+  <a class="btn btn-ghost btn-small" id="csv" href="/cred/api/admin/projects.csv">Export CSV</a>
+  <button class="btn btn-primary btn-small" id="add" type="button">+ Add row</button>
+ </div>
+ <p class="pg-hint">Click a cell to select it. Type, press Enter or double-click to edit; Enter saves, Esc cancels, Tab moves right. Only the cell you edit is saved; every change is logged with your name.</p>
+ <div class="pg-scroll"><table class="pg-grid" id="grid"><thead id="ghead"></thead><tbody id="gbody"></tbody></table></div>
+</section>
+<aside class="pg-panel hidden" id="panel" aria-label="Project details"></aside>
+<div class="pg-modal hidden" id="settings"></div>
+</main>
+<div class="pg-toast hidden" id="toast" role="status"></div>
+<script src="/cred/static/projects.js"></script>
+</body></html>
