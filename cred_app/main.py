@@ -3311,12 +3311,13 @@ async def sync_project_team(request: Request):
 def sync_quickbooks_queue(request: Request):
     """Alias of /api/sync/qb/pending (kept for the first draft of the box job)."""
     require_sync(request)
-    return {"queue": qb.pending()}
+    return {"queue": qb.pending(include_test=False)}
 
 
 # ---- QuickBooks queue for the connector sync job (bearer CRED_SYNC_TOKEN). The suite never calls QuickBooks itself.
 @app.get("/api/sync/qb/pending")
-def sync_qb_pending(request: Request, include_blocked: int = 0, include_test: int = 1):
+def sync_qb_pending(request: Request, include_blocked: int = 0, include_test: int = 0):
+    """Ready items. Test records (is_test) are left out unless include_test=1, so synthetic projects never reach QuickBooks."""
     require_sync(request)
     return {"items": qb.pending(include_blocked=bool(include_blocked), include_test=bool(include_test))}
 

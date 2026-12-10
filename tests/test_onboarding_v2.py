@@ -149,7 +149,7 @@ def test_full_v2_flow_creates_project_notification_quickbooks_and_email_repo(inb
         assert by["scottg@continuant.com"]["held_back"] == [] and "Project Manager and Consulting Manager" in by["scottg@continuant.com"]["role"]
         assert s.post("/api/sync/project-notifications/ack", json={"ids": [ns[0]["id"]], "delivered_by": "test"}).json()["acknowledged"] == 1
         # Step 7 QuickBooks (automatic): customer, invoice per installment, recurring template; nothing paid yet (skipped)
-        mine = lambda: {x["item_key"]: x for x in s.get("/api/sync/qb/pending", params={"include_blocked": 1}).json()["items"] if x["project_id"] == pid}
+        mine = lambda: {x["item_key"]: x for x in s.get("/api/sync/qb/pending", params={"include_blocked": 1, "include_test": 1}).json()["items"] if x["project_id"] == pid}
         q = mine()
         assert set(q) == {"customer", "invoice:1"}                           # invoice:2 (90 days) and recurring (at completion) wait
         cu, i1 = q["customer"], q["invoice:1"]
@@ -162,6 +162,7 @@ def test_full_v2_flow_creates_project_notification_quickbooks_and_email_repo(inb
         later = adm0 = _admin().get(f"/cred/api/admin/projects/{pid}").json()["quickbooks"]["items"]
         assert {x["item_key"]: x["status"] for x in later} == {"customer": "pending", "invoice:1": "pending", "invoice:2": "waiting", "recurring": "waiting"}
         # connector marks the customer synced -> invoice payload gets its CustomerRef; repeats are idempotent, conflicts refused
+        assert not [x for x in s.get("/api/sync/qb/pending", params={"include_blocked": 1}).json()["items"] if x["project_id"] == pid]   # test projects stay out of the default drain
         assert s.post(f"/api/sync/qb/items/{cu['id']}/synced", json={"qbo_id": "9001"}).json()["status"] == "synced"
         assert s.post(f"/api/sync/qb/items/{cu['id']}/synced", json={"qbo_id": "9001"}).status_code == 200
         assert s.post(f"/api/sync/qb/items/{cu['id']}/synced", json={"qbo_id": "9002"}).status_code == 409
@@ -258,7 +259,7 @@ def test_quickbooks_customer_is_matched_not_duplicated():
         det = _admin().get(f"/cred/api/admin/projects/{p2}").json()["quickbooks"]["items"]
         cu = next(x for x in det if x["item_key"] == "customer")
         assert cu["status"] == "synced" and cu["qbo_id"] == want
-        i1 = next(x for x in s.get("/api/sync/qb/pending").json()["items"] if x["project_id"] == p2 and x["item_key"] == "invoice:1")
+        i1 = next(x for x in s.get("/api/sync/qb/pending", params={"include_test": 1}).json()["items"] if x["project_id"] == p2 and x["item_key"] == "invoice:1")
         assert i1["ready"] and i1["payload"]["Invoice"]["CustomerRef"]["value"] == want
     finally:
         _cleanup(out1, p1)

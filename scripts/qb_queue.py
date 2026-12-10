@@ -23,7 +23,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default=os.environ.get("SUITE_BASE", "http://127.0.0.1:8000"))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    ls = sub.add_parser("list"); ls.add_argument("--all", action="store_true", help="include items blocked on a parent"); ls.add_argument("--json", action="store_true")
+    ls = sub.add_parser("list"); ls.add_argument("--all", action="store_true", help="include items blocked on a parent"); ls.add_argument("--include-test", action="store_true", help="include synthetic test projects"); ls.add_argument("--json", action="store_true")
     sh = sub.add_parser("show"); sh.add_argument("id", type=int)
     sy = sub.add_parser("synced"); sy.add_argument("id", type=int); sy.add_argument("--qbo-id", required=True)
     sy.add_argument("--doc-number", default=""); sy.add_argument("--matched-existing", action="store_true")
@@ -35,7 +35,7 @@ def main(argv=None) -> int:
         return 2
     c = httpx.Client(base_url=a.base.rstrip("/") + "/cred/api/sync/qb", headers={"Authorization": "Bearer " + tok}, timeout=60)
     if a.cmd == "list":
-        items = c.get("/pending", params={"include_blocked": int(a.all)}).raise_for_status().json()["items"]
+        items = c.get("/pending", params={"include_blocked": int(a.all), "include_test": int(a.include_test)}).raise_for_status().json()["items"]
         if a.json:
             print(json.dumps(items, indent=1))
         else:

@@ -95,7 +95,7 @@ already synced. Deleting a project cancels its unsynced rows. Parent ids are fil
 (CustomerRef.value, LinkedTxn.TxnId), and an item is ready only when its parent is synced.
 
 Sync job API (bearer CRED_SYNC_TOKEN), or the CLI scripts/qb_queue.py (list / show / synced / failed):
-- GET /cred/api/sync/qb/pending[?include_blocked=1&include_test=0]: ready items in order customer, invoice, recurring, payment
+- GET /cred/api/sync/qb/pending[?include_blocked=1&include_test=1]: test projects (is_test) are excluded unless include_test=1: ready items in order customer, invoice, recurring, payment
 - GET /cred/api/sync/qb/items/{id}: one item with its resolved payload
 - POST /cred/api/sync/qb/items/{id}/synced {qbo_id, doc_number?, matched_existing?}: repeat with the same id is OK; a different id is 409
 - POST /cred/api/sync/qb/items/{id}/failed {error}: stays listed for retry (attempts counted)
