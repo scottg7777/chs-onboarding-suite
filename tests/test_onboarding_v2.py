@@ -137,6 +137,16 @@ def test_full_v2_flow_creates_project_notification_quickbooks_and_email_repo(inb
         assert "FIRST LINE ONLY" in b and ns[0]["subject"].startswith(f"[{pj['project_code']}] ")
         assert ns[0]["reply_to"] == f"projects-test+proj-{pid}@example.com" and ns[0]["message_id"] == f"<suite-proj-{pid}-new-project@example.com>"
         assert f"projects-test+proj-{pid}@example.com" in ns[0]["body"]
+        # delivery restriction (Scott only): every message is addressed to Scott; the others are listed as "would have gone to"
+        ms = ns[0]["messages"]
+        assert ns[0]["mail_restriction"]["allowlist"] == ["scottg@continuant.com"] and len(ms) == 4
+        assert all(m["to"] == ["scottg@continuant.com"] for m in ms)
+        by = {m["intended"]["email"]: m for m in ms}
+        assert "No reply is needed" in by["alex.ae@example.com"]["body"] and "HOW TO ASSIGN" not in by["alex.ae@example.com"]["body"]
+        assert "ACTION NEEDED: you are the Credentialing Manager" in by["lindsay@drcred.com"]["body"] and "own the Credentialing Lead" in by["lindsay@drcred.com"]["body"]
+        assert "ACTION NEEDED: you are the RCM Manager" in by["brigette@drcred.com"]["body"]
+        assert "Would have gone to: Lindsay Pauly <lindsay@drcred.com> (Credentialing Manager)" in by["lindsay@drcred.com"]["body"]
+        assert by["scottg@continuant.com"]["held_back"] == [] and "Project Manager and Consulting Manager" in by["scottg@continuant.com"]["role"]
         assert s.post("/api/sync/project-notifications/ack", json={"ids": [ns[0]["id"]], "delivered_by": "test"}).json()["acknowledged"] == 1
         # Step 7 QuickBooks (automatic): customer, invoice per installment, recurring template; nothing paid yet (skipped)
         mine = lambda: {x["item_key"]: x for x in s.get("/api/sync/qb/pending", params={"include_blocked": 1}).json()["items"] if x["project_id"] == pid}
@@ -289,19 +299,24 @@ def test_manager_reply_sets_lead_for_their_product_only(inbox):
         adm.delete(f"/cred/api/admin/projects/{pid}", params={"confirm": "DELETE"}, headers=STAFF)
 
 
-def test_mail_outbox_is_log_only(tmp_path):
+def test_mail_deliver_script_logs_and_enforces_allowlist(tmp_path):
     import subprocess, sys as _sys
-    n = {"id": 1, "kind": "new_project", "project_id": 7, "recipients": {"ae": "a@example.com", "project_manager": "scottg@continuant.com",
-         "consulting_manager": "scottg@continuant.com"}, "subject": "[P-00007] New project", "body": "Body",
-         "reply_to": "projects-test+proj-7@example.com", "message_id": "<suite-proj-7-new-project@example.com>"}
+    m = lambda to, role: {"to": to, "role": role, "subject": "[P-00007] New project", "body": "Body", "reply_to": "projects-test+proj-7@example.com",
+                          "message_id": "<suite-proj-7-new-project-x@example.com>"}
+    n = {"id": 1, "kind": "new_project", "messages": [m(["scottg@continuant.com"], "PM"), m(["lindsay@drcred.com"], "bad")]}   # 2nd must be dropped
     f = tmp_path / "feed.json"
     f.write_text(json.dumps({"notifications": [n]}))
-    out = subprocess.run([_sys.executable, "scripts/project_mail_outbox.py", "--from-json", str(f), "--out", str(tmp_path / "log")],
-                         capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    assert out.returncode == 0 and "nothing sent" in out.stdout
-    eml = (tmp_path / "log" / "notification-1-new_project.eml").read_text()
-    assert "To: a@example.com, scottg@continuant.com\n" in eml and "Reply-To: projects-test+proj-7@example.com" in eml
-    assert "Message-ID: <suite-proj-7-new-project@example.com>" in eml
+    out = subprocess.run([_sys.executable, "scripts/project_mail_deliver.py", "--from-json", str(f), "--out", str(tmp_path / "log")],
+                         capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         env={**os.environ, "PROJECT_MAIL_ALLOWLIST": "scottg@continuant.com"})
+    assert out.returncode == 0 and "1 message(s) logged, nothing sent; 1 non-allowlisted" in out.stdout
+    files = sorted((tmp_path / "log").iterdir())
+    assert len(files) == 1
+    eml = files[0].read_text()
+    assert "To: scottg@continuant.com\n" in eml and "lindsay" not in eml and "Reply-To: projects-test+proj-7@example.com" in eml
+    nosmtp = subprocess.run([_sys.executable, "scripts/project_mail_deliver.py", "--from-json", str(f), "--send"], capture_output=True, text=True,
+                            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), env={k: v for k, v in os.environ.items() if k != "SMTP_HOST"})
+    assert nosmtp.returncode == 2 and "SMTP_HOST is not set" in nosmtp.stderr
 
 
 def test_default_inbox_and_manager_defaults(monkeypatch):
@@ -311,6 +326,58 @@ def test_default_inbox_and_manager_defaults(monkeypatch):
     monkeypatch.setattr(P, "setting", lambda k: "projects@drcred.com" if k == "project_email_inbox" else P.CONFIG_DEFAULTS.get(k, ""))
     assert P.cc_address(12) == "projects+proj-12@drcred.com"          # the later switch is this one setting
     assert P.CONFIG_DEFAULTS["project_notify_cred_manager_name"] == "Lindsay Pauly" and P.CONFIG_DEFAULTS["project_notify_rcm_manager"] == "brigette@drcred.com"
+
+
+def test_intake_confirmed_under_v1_keeps_v1_steps_and_gets_no_project():
+    """A customer who confirmed before the v2 cut-over keeps the v1 steps on the same link; nothing creates a project for them."""
+    import sqlite3
+    body, out, tok = _provision(("credentialing",))
+    try:
+        dbp = os.environ["CRED_DB_PATH"]
+        with sqlite3.connect(dbp) as cx:
+            cx.execute("UPDATE intake_deals SET customer_confirmed_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (out["intake_id"],))
+        c = httpx.Client(base_url=BASE, timeout=60)
+        st = c.get(f"/cred/api/f/{tok}").json()
+        ids = [x["id"] for x in st["intake"]["sections"]]
+        assert st["intake"]["flow"] == "v1" and ids[:3] == [10, 16, 7] and 17 not in ids
+        assert st["milestone"]["customer_confirmed"] is True and st["project"] is None
+        assert c.post(f"/cred/api/f/{tok}/milestone/acknowledge").status_code == 200       # re-check: still no project
+        assert c.get(f"/cred/api/f/{tok}").json()["project"] is None
+        assert not any(r.get("intake_id") == out["intake_id"] for r in _admin().get("/cred/api/admin/projects").json()["rows"])
+    finally:
+        _cleanup(out)
+
+
+def test_messages_for_restriction_and_lift():
+    from cred_app import projects as P
+    n = {"project_id": None, "kind": "new_project", "subject": "[P-1] New project", "body": "Body\nHOW TO ASSIGN YOUR LEAD BY EMAIL\nx\nProject email repository: CC y",
+         "reply_to": "r+proj-1@example.com", "message_id": "<suite-proj-1-new-project@example.com>",
+         "recipients": {"ae": "alex.ae@example.com", "project_manager": "scottg@continuant.com", "consulting_manager": "scottg@continuant.com",
+                        "credential_manager": "lindsay@drcred.com", "rcm_manager": "brigette@drcred.com"}}
+    ms = P.messages_for(n, ["scottg@continuant.com"])
+    assert len(ms) == 4                                                  # Scott's two roles merge into one message
+    assert all(m["to"] == ["scottg@continuant.com"] for m in ms)         # nobody else is ever addressed
+    held = [m for m in ms if m["held_back"]]
+    assert sorted(m["held_back"][0]["email"] for m in held) == ["alex.ae@example.com", "brigette@drcred.com", "lindsay@drcred.com"]
+    assert all("Would have gone to:" in m["body"] and m["subject"].startswith("[Review copy] ") for m in held)
+    cred = next(m for m in held if m["intended"]["email"] == "lindsay@drcred.com")
+    assert "(Credentialing Manager)" in cred["body"]
+    ae = next(m for m in held if m["intended"]["email"] == "alex.ae@example.com")
+    assert "HOW TO ASSIGN" not in ae["body"]
+    free = P.messages_for(n, None)                                       # restriction lifted (*)
+    assert sorted(m["to"][0] for m in free) == ["alex.ae@example.com", "brigette@drcred.com", "lindsay@drcred.com", "scottg@continuant.com"]
+    assert not any(m["held_back"] for m in free)
+    assert len({m["message_id"] for m in ms}) == 4
+
+
+def test_allowlist_setting_is_validated_and_defaults_to_scott():
+    cfg = _admin().get("/cred/api/admin/project-settings").json()
+    assert cfg["project_mail_allowlist"]["value"] == "scottg@continuant.com" and cfg["mail_restricted"] is True
+    assert _admin().put("/cred/api/admin/project-settings", json={"project_mail_allowlist": "scottg@continuant.com, nope"}).status_code == 400
+    r = _admin().put("/cred/api/admin/project-settings", json={"project_mail_allowlist": "scottg@continuant.com, scott.graham@drcred.com"}).json()
+    assert r["project_mail_allowlist"]["source"] == "setting"
+    r = _admin().put("/cred/api/admin/project-settings", json={"project_mail_allowlist": ""}).json()
+    assert r["project_mail_allowlist"]["source"] == "default" and r["mail_restricted"] is True
 
 
 def test_purchase_flag_notifies_and_blocks_project():

@@ -620,7 +620,7 @@ def evaluate(sub_id: int, extra_errors: dict | None = None) -> dict:
         errs = intake.unified_errors(it, intake.enrich_answers(it, a), errs, ups, "business.tin" in sec, today_local())
         if baa.enabled() and baa.required() and not baa.current(it["id"]):
             errs["baa.signed"] = "Please review and sign the Business Associate Agreement."
-        if it.get("sold_credentialing") and projects.flow_v2():
+        if it.get("sold_credentialing") and projects.flow_v2(it):
             from . import milestone
             ps = milestone.payer_status(it, a, recap_public(sub_id))
             if ps["over"]:
@@ -988,7 +988,7 @@ def _payer_cap_msg(n: int, cap: int) -> str:
 def _payer_cap_guard(sub_id: int, it: dict | None, a: dict) -> str | None:
     """Onboarding v2 step 3: never let a save grow the payer selection past the number purchased in the signed agreement.
     Additions past the cap are dropped (existing selections are never removed by the server)."""
-    if not it or not it.get("sold_credentialing") or not projects.flow_v2():
+    if not it or not it.get("sold_credentialing") or not projects.flow_v2(it):
         return None
     py = a.get("payers")
     if not isinstance(py, dict) or not isinstance(py.get("selected"), dict):
@@ -3233,8 +3233,12 @@ async def admin_project_settings_put(request: Request):
     b = await _json(request)
     for k, v in b.items():
         if k in projects.CONFIG_KEYS and isinstance(v, str):
-            v = v.strip()[:20000] if k in projects.TEXT_SETTINGS else v.strip()[:200]
-            if v and k not in projects.TEXT_SETTINGS and not k.endswith("_name") and not projects.EMAIL_RE.match(v):
+            v = v.strip()[:20000] if k in projects.TEXT_SETTINGS else v.strip()[:400 if k in projects.LIST_SETTINGS else 200]
+            if k in projects.LIST_SETTINGS:
+                bad = [x for x in re.split(r"[,;\s]+", v) if x and x != "*" and not projects.EMAIL_RE.match(x)]
+                if bad:
+                    raise HTTPException(400, f"{k}: not a valid email address: {bad[0][:60]}")
+            elif v and k not in projects.TEXT_SETTINGS and not k.endswith("_name") and not projects.EMAIL_RE.match(v):
                 raise HTTPException(400, f"{k}: not a valid email address.")
             projects.set_setting(k, v)
             audit(None, "admin", "setting_changed", k)

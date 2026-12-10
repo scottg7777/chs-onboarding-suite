@@ -25,8 +25,20 @@ Status moves New to "Leads assigned" automatically when every sold product has a
 ### Notifications and Lead assignment by email reply
 
 new_project (and purchase_flag) rows are **queued** in suite_project_notifications with recipients, subject, body, Reply-To and
-Message-ID. The suite has no mail sender. scripts/project_mail_outbox.py is a LOG transport: it renders each queued
-notification to an .eml file for review and never sends or acks. Real delivery is not wired (needs Scott's approval).
+Message-ID. The suite has no mail sender. scripts/project_mail_deliver.py (box) writes .eml files (log) or sends through SMTP with --send.
+
+**Delivery restriction (on by default, Scott 2026-12-09: "Don't send emails yet to anyone but me").** PROJECT_MAIL_ALLOWLIST
+(grid Settings key project_mail_allowlist; default scottg@continuant.com; * = no restriction). The notification feed returns one
+message per recipient (roles merged, e.g. Scott as Project Manager and Consulting Manager), each with a role-specific header
+(ACTION NEEDED for a product manager, FYI for the AE). A recipient not on the allowlist is never addressed: their copy goes to the
+allowlist as "[Review copy] ..." with "Would have gone to: Name <email> (Role)" at the top. The box script enforces the allowlist
+a second time. Render has no SMTP configured, so the suite only queues; scripts/project_mail_deliver.py runs on the box (log by
+default, --send over SMTP). To lift the restriction later: set project_mail_allowlist to * (or the full list).
+
+**Customers already mid-flow under v1.** flow_v2_since is stamped once, at the first start of the v2 code. An intake that was
+confirmed before then and has no v2 project keeps the v1 steps (flow v1, no Project created step) on the same link and is not
+given a project automatically. Everyone else (not yet confirmed) moves to v2 on their existing link; saved answers and current_step
+are unchanged because section ids are unchanged. ONBOARDING_FLOW=v1 switches everything back.
 
 Recipients (defaults Scott named; each is a setting / env var):
 

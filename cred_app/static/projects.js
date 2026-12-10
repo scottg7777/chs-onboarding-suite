@@ -215,7 +215,7 @@
     const m = $("#settings");
     const d = await api("GET", "/project-settings").catch((e) => { toast(e.message); return null; });
     if (!d) return;
-    const keys = Object.keys(d).filter((k) => k !== "quickbooks");
+    const keys = Object.keys(d).filter((k) => k !== "quickbooks" && k !== "mail_restricted");
     m.innerHTML = `<div class="box"><h2>Project settings</h2><p class="hint">Blank uses the env var, then the fallback (${esc(d.project_notify_default.value)}).</p>
       <table>${keys.map((k) => `<tr><td><b>${esc(d[k].label)}</b><div class="hint">${esc(d[k].env)} · now from ${esc(d[k].source)}</div></td><td>${k === "project_staff" ? `<textarea data-set="${k}" rows="4" placeholder="Name <email>, one per line">${d[k].source === "setting" ? esc(d[k].value) : ""}</textarea>` : `<input data-set="${k}" type="${k.endsWith("_name") ? "text" : "email"}" value="${d[k].source === "setting" ? esc(d[k].value) : ""}" placeholder="${esc(d[k].value)}">`}</td></tr>`).join("")}
       <tr><td><b>QuickBooks</b></td><td>Not connected. Actions are queued only.</td></tr></table>

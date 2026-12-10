@@ -71,6 +71,8 @@ services:
         sync: false
       - key: PROJECT_EMAIL_INBOX     # project inbox (default scott.graham@drcred.com; later projects@drcred.com). CC/Reply-To = <local>+proj-<id>@<domain>
         sync: false
+      - key: PROJECT_MAIL_ALLOWLIST  # outgoing project email restriction (default scottg@continuant.com; * = unrestricted)
+        sync: false
       - key: PROJECT_STAFF           # optional known-staff list for Lead matching ("Name <email>" per line); the box can push it instead
         sync: false
       - key: GENESIS_ALLOWED_HOSTS   # comma list of hosts the Genesis push may write to (default genesis-demo.chs.continuant.com; production is read-only)

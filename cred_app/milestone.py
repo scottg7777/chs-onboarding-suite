@@ -159,7 +159,7 @@ def snapshot(it: dict, a: dict, recap: dict | None, payments: dict | None, tin_o
     ident_ok = basics_complete(a, tin_on_file)
     pay = payment_status(payments, it)
     payers = payer_status(it, a, recap)
-    v2 = projects.flow_v2()
+    v2 = projects.flow_v2(it)
     gate = bool(purch["confirmed"] and ident_ok and pay["done"] and (payers["done"] or not v2))
     confirmed_at = it.get("customer_confirmed_at")
     return {
@@ -193,7 +193,7 @@ def maybe_confirm(it: dict, snap: dict) -> dict:
         snap["customer_confirmed_at"] = it["customer_confirmed_at"]
         try:
             from . import projects
-            if projects.flow_v2():
+            if projects.flow_v2(it):
                 projects.refresh_after_payment(it)    # no-op unless the intake already has a v2 project (never backfills)
         except Exception:
             pass

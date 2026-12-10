@@ -194,13 +194,13 @@ def baa_on() -> bool:
 ONBOARDING_STEPS = (10, PAYER_STEP, 16, 17)
 
 
-def flow_v2() -> bool:
+def flow_v2(it: dict | None = None) -> bool:
     from . import projects
-    return projects.flow_v2()
+    return projects.flow_v2(it)
 
 
 def section_order(it: dict) -> list[int]:
-    if flow_v2():
+    if flow_v2(it):
         out = [10] + ([PAYER_STEP] if it.get("sold_credentialing") else []) + [16, 17]
         out += ([15] if baa_on() else []) + [11, 12, 13, 14]
         if it.get("sold_consulting"):
@@ -235,7 +235,7 @@ def section_order_v1(it: dict) -> list[int]:
 def sections_public(it: dict) -> list[dict]:
     order = section_order(it)
     out = []
-    v2 = flow_v2()
+    v2 = flow_v2(it)
     for sid in order:
         phase, title = SECTIONS[sid]
         if sid == 6 and not it.get("sold_credentialing"):
@@ -254,7 +254,7 @@ def public(it: dict) -> dict:
     ps = products(it)
     phases = db.all("SELECT phase, seq, status, data_complete_at, milestone, milestone_at FROM intake_phases WHERE intake_id = ? ORDER BY seq",
                     (it["id"],))
-    return {"id": it["id"], "products": ps, "products_phrase": products_phrase(ps), "sections": sections_public(it), "flow": "v2" if flow_v2() else "v1",
+    return {"id": it["id"], "products": ps, "products_phrase": products_phrase(ps), "sections": sections_public(it), "flow": "v2" if flow_v2(it) else "v1",
             "phase_labels": {p: PHASE_LABEL[p] for p in ps}, "phases": phases, "cred_sold": cred_sold(it), "rcm_sold": rcm_sold(it),
             "identity_verified_at": it.get("identity_verified_at"), "status": it.get("status")}
 

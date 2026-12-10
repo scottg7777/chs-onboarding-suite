@@ -54,6 +54,7 @@ CONFIG_KEYS = {
     "project_notify_rcm_manager_name": ("PROJECT_NOTIFY_RCM_MANAGER_NAME", "RCM Manager name"),
     "project_email_inbox": ("PROJECT_EMAIL_INBOX", "Project email repository inbox (plus-addressed per project; also the Reply-To for Lead replies)"),
     "project_staff": ("PROJECT_STAFF", "Known staff for Lead matching, one per line: Name <email>"),
+    "project_mail_allowlist": ("PROJECT_MAIL_ALLOWLIST", "Outgoing project email restriction: comma list of addresses that may receive mail; * = no restriction"),
 }
 # Defaults Scott named (2026-12-09). A grid setting overrides the env var, which overrides these.
 # The inbox moves to projects@drcred.com later: set project_email_inbox (grid Settings) or PROJECT_EMAIL_INBOX; nothing else changes.
@@ -63,8 +64,12 @@ CONFIG_DEFAULTS = {
     "project_notify_cred_manager": "lindsay@drcred.com", "project_notify_cred_manager_name": "Lindsay Pauly",
     "project_notify_rcm_manager": "brigette@drcred.com", "project_notify_rcm_manager_name": "Brigette Caldwell",
     "project_email_inbox": "scott.graham@drcred.com",
+    # Scott, 2026-12-09: "Don't send emails yet to anyone but me." Everyone else's copy is held back and listed in the body.
+    # Lift later by setting project_mail_allowlist to * (or to the full list) in the grid Settings or PROJECT_MAIL_ALLOWLIST.
+    "project_mail_allowlist": "scottg@continuant.com",
 }
 TEXT_SETTINGS = ("project_staff",)
+LIST_SETTINGS = ("project_mail_allowlist",)
 QUICKBOOKS_KEYS = ("QUICKBOOKS_ENV", "QUICKBOOKS_REALM_ID", "QUICKBOOKS_CLIENT_ID", "QUICKBOOKS_CLIENT_SECRET",
                    "QUICKBOOKS_REFRESH_TOKEN", "QUICKBOOKS_SETUP_ITEM", "QUICKBOOKS_RECURRING_ITEM", "QUICKBOOKS_DEPOSIT_ACCOUNT")
 
@@ -195,14 +200,36 @@ def config_view() -> dict:
         if not val and k.startswith("project_notify_") and not k.endswith("_name"):
             val = default_recipient()
         out[k] = {"env": env, "label": label, "value": val, "source": src}
+    out["mail_restricted"] = mail_allowlist() is not None
     out["quickbooks"] = {"connected": False, "mode": "automatic queue", "keys": {k: bool(_s(os.environ.get(k))) for k in QUICKBOOKS_KEYS},
                          "note": "Automatic: customer, invoices and Stripe payments are queued at project creation; the QuickBooks connector "
                                  "sync job writes them (GET /cred/api/sync/qb/pending, POST .../synced or .../failed)."}
     return out
 
 
-def flow_v2() -> bool:
-    return (os.environ.get("ONBOARDING_FLOW") or "v2").strip().lower() != "v1"
+_SINCE: list = []
+
+
+def flow_since() -> str:
+    """When this database first ran the v2 flow (stamped once, at the first start of the v2 code). Customers who confirmed
+    their purchase before then were mid-way through v1: they keep the v1 steps and are never given a project automatically."""
+    if _SINCE:
+        return _SINCE[0]
+    ensure_schema()
+    db.execute("INSERT INTO suite_settings (key, value, updated_at) VALUES ('flow_v2_since', ?, ?) ON CONFLICT (key) DO NOTHING", (iso(), iso()))
+    r = db.one("SELECT value FROM suite_settings WHERE key = 'flow_v2_since'")
+    _SINCE.append(r["value"] if r else iso())
+    return _SINCE[0]
+
+
+def flow_v2(it: dict | None = None) -> bool:
+    """True when the v2 flow applies. ONBOARDING_FLOW=v1 turns it off everywhere. With an intake: one that was already
+    confirmed under v1 (confirmed before flow_v2_since, no v2 project) stays on the v1 steps so its link keeps working unchanged."""
+    if (os.environ.get("ONBOARDING_FLOW") or "v2").strip().lower() == "v1":
+        return False
+    if it and it.get("customer_confirmed_at") and str(it["customer_confirmed_at"]) < flow_since() and not by_intake(it["id"]):
+        return False
+    return True
 
 
 # ------------------------------------------------------------------ people: managers, staff, Lead matching
@@ -523,12 +550,91 @@ def queue_purchase_flag(it: dict, correction: str) -> bool:
     return False
 
 
+def mail_allowlist() -> list[str] | None:
+    """Addresses that may receive project email right now; None = unrestricted (setting *)."""
+    v = setting("project_mail_allowlist") or CONFIG_DEFAULTS["project_mail_allowlist"]
+    items = [email_of(x) or x.strip().lower() for x in re.split(r"[,;\s]+", v) if x.strip()]
+    return None if "*" in items else [x for x in items if x]
+
+
+_HOWTO_RE = re.compile(r"HOW TO ASSIGN YOUR LEAD BY EMAIL.*?(?=Project email repository:)", re.S)
+
+
+def _role_text(row: dict | None, roles: list[str], kind: str) -> tuple[str, str]:
+    """(intro, label) shown at the top of one recipient's copy."""
+    labels = [ROLE_LABEL.get(r, r) for r in roles]
+    label = " and ".join(labels)
+    if kind != "new_project" or not row:
+        return f"You are receiving this as: {label}.", label
+    owned = [PRODUCT_LABEL[p] for p in products_of(row) if ROLE_KEY_OF[PRODUCT_ROLE[p]] in roles or PRODUCT_ROLE[p] in roles]
+    if owned:
+        return (f"ACTION NEEDED: you are the {label} for this project and own the {' and '.join(owned)} Lead. "
+                f"Reply to this email with the Lead's name or email on the first line only."), label
+    if "project_manager" in roles:
+        return (f"You are receiving this as the {label}. No reply is needed; the product managers below are assigning Leads. "
+                "Track them in the Projects grid and schedule the kickoff once Leads are set."), label
+    return (f"You are receiving this as the {label} on this deal. No reply is needed; the managers below are assigning the Leads. "
+            "Reach out to the customer's contact if scope questions come up."), label
+
+
+ROLE_KEY_OF = {k: k for k in ROLE_KEYS}
+
+
+_CONFIGURED = object()
+
+
+def messages_for(n: dict, allow: Any = _CONFIGURED) -> list[dict]:
+    """One message per distinct recipient address (roles merged), with the delivery restriction applied. A recipient who is
+    not on the allowlist is never addressed: their copy goes to the allowlist with a 'would have gone to' header instead."""
+    allow = mail_allowlist() if allow is _CONFIGURED else allow      # None = unrestricted
+    row = by_id(n["project_id"]) if n.get("project_id") else None
+    rec = n.get("recipients") or {}
+    by_addr: dict[str, list[str]] = {}
+    for role, addr in rec.items():
+        a = (addr or "").strip().lower()
+        if a:
+            by_addr.setdefault(a, []).append(role)
+    out = []
+    review_to = (allow or [""])[0]
+    held_for_review: dict[str, dict] = {}
+    for addr, roles in by_addr.items():
+        intro, label = _role_text(row, roles, n.get("kind") or "")
+        body = n["body"]
+        if n.get("kind") == "new_project":
+            if any(r in ("ae",) for r in roles) and not any(r != "ae" for r in roles):
+                body = _HOWTO_RE.sub("", body)
+            body = f"{intro}\n\n{body}"
+        elif n.get("kind"):
+            body = f"{intro}\n\n{body}"
+        name = role_name(row, [r for r in roles if r in ROLE_KEYS][0]) if row and any(r in ROLE_KEYS for r in roles) else ""
+        if name == "" and "ae" in roles and row:
+            name = _s(row.get("ae_name"))
+        who = {"name": name, "email": addr, "roles": [ROLE_LABEL.get(r, r) for r in roles]}
+        slug = "-".join(sorted(roles))
+        msg = {"role": label, "roles": roles, "subject": n["subject"], "body": body, "reply_to": n.get("reply_to") or "",
+               "message_id": (n.get("message_id") or "").replace("-new-project@", f"-new-project-{slug}@"), "intended": who}
+        if allow is None or addr in allow:
+            msg.update(to=[addr], held_back=[])
+        else:
+            msg.update(to=[review_to] if review_to else [], held_back=[who])
+            held_for_review[addr] = msg
+            msg["subject"] = "[Review copy] " + n["subject"]
+            msg["body"] = ("REVIEW COPY. Project email is restricted to Scott right now, so this was NOT sent to its intended recipient.\n"
+                           f"Would have gone to: {name + ' ' if name else ''}<{addr}> ({', '.join(who['roles'])})\n"
+                           + "-" * 60 + "\n\n" + body)
+        out.append(msg)
+    return out
+
+
 def notifications(status: str | None = "queued", limit: int = 100) -> list[dict]:
     ensure_schema()
     q = "SELECT * FROM suite_project_notifications" + (" WHERE status = ?" if status else "") + " ORDER BY id LIMIT ?"
     rows = db.all(q, ((status, limit) if status else (limit,)))
+    allow = mail_allowlist()
     for r in rows:
         r["recipients"] = json.loads(r.pop("recipients_json") or "{}")
+        r["mail_restriction"] = {"allowlist": allow if allow is not None else "*"}
+        r["messages"] = messages_for(r, allow)
     return rows
 
 
