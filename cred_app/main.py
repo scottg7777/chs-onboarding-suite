@@ -2961,14 +2961,31 @@ def _milestone_feed(it: dict, host: dict) -> dict:
     return milestone.feed_fields(it, a, recap_public(it["host_submission_id"]), payments_public(it["host_submission_id"]), tin)
 
 
+@app.post("/api/sync/chs-ids")
+async def sync_chs_ids(request: Request):
+    """CHS Customer IDs minted on the box (t525u). Merge-only: fills blanks on projects / intakes / customer directory, reports conflicts."""
+    require_sync(request)
+    from . import chs_ids
+    b = await _json(request)
+    items = b.get("items") if isinstance(b.get("items"), list) else []
+    if len(items) > 2000:
+        raise HTTPException(400, "Too many items.")
+    res = chs_ids.set_ids(items)
+    audit(None, "sync", "chs_ids", f"items={len(items)} filled={res['filled']} conflicts={len(res['conflicts'])}")
+    return res
+
+
 @app.get("/api/sync/intakes")
 def sync_intakes(request: Request):
     """Feed for the box: every unified intake with its phases (no answers, no tokens)."""
     require_sync(request)
+    from . import chs_ids
+    chs_ids.ensure_schema()
     out = []
     for it in db.all("SELECT * FROM intake_deals ORDER BY id"):
         host = _row(it["host_submission_id"]) or {}
         out.append({"intake_id": it["id"], "deal_id": it["deal_id"], "hubspot_deal_id": it["hubspot_deal_id"],
+                     "chs_customer_id": it.get("chs_customer_id"), "hubspot_company_id": it.get("hubspot_company_id"),
                      "customer_id": it["customer_id"], "practice_name": it["practice_name"], "products": intake.products(it),
                      "status": host.get("status"), "intake_status": it["status"], "completeness_pct": host.get("completeness_pct"),
                      "host_submission_id": it["host_submission_id"], "rcm_submission_id": it["rcm_submission_id"],

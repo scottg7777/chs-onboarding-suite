@@ -668,8 +668,8 @@ def checkout_one_time(pay: dict, practice: str, email: str | None, success_url: 
             "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": pay["amount_cents"],
                                                           "product_data": {"name": pay["label"][:120], "description": f"Continuant Healthcare Solutions · {practice}"[:300]}}}],
             "payment_intent_data": {"setup_future_usage": "off_session", "description": f"{practice}: {pay['label']}"[:300],
-                                    "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"]}},
-            "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"], "kind": "one_time"}}
+                                    "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"], **_chs(sub_id)}},
+            "metadata": {"app": app, "submission_id": sub_id, "payment_id": pay["id"], "kind": "one_time", **_chs(sub_id)}}
     if email:
         data["customer_email"] = email
     return stripe_call("POST", "/checkout/sessions", data, idempotency_key=f"{app}-co-{sub_id}-{pay['id']}-{int(time.time() // 600)}")
@@ -692,7 +692,7 @@ def checkout_pay_in_full(rows: list[dict], qp: dict, practice: str, email: str |
     every listed one-time installment paid. Recurring fees are never included."""
     ids = ",".join(str(r["id"]) for r in rows)
     name = f"{project_label}: paid in full ({qp['percent']:g}% quick-pay discount)"
-    md = {"app": app, "submission_id": sub_id, "kind": "pay_in_full", "payment_ids": ids, "expected_cents": qp["discounted_cents"],
+    md = {**_chs(sub_id), "app": app, "submission_id": sub_id, "kind": "pay_in_full", "payment_ids": ids, "expected_cents": qp["discounted_cents"],
           "percent": f"{qp['percent']:g}"}
     data = {"mode": "payment", "success_url": success_url, "cancel_url": cancel_url, "customer_creation": "always",
             "client_reference_id": f"{app}-{sub_id}-full",
@@ -710,6 +710,15 @@ def checkout_pay_in_full(rows: list[dict], qp: dict, practice: str, email: str |
 def stripe_invoices_enabled() -> bool:
     """Customer invoices are created only in Stripe test mode. Live keys never create invoices or charges from this app."""
     return stripe_enabled() and stripe_mode() == "test"
+
+
+def _chs(sub_id) -> dict:
+    """CHS Customer ID for Stripe metadata (customers, checkout sessions, payment intents, invoices). Never raises."""
+    try:
+        from . import chs_ids
+        return chs_ids.stripe_md(sub_id)
+    except Exception:
+        return {}
 
 
 def ensure_customer(practice: str, email: str, existing_id: str | None, metadata: dict) -> dict:
@@ -733,7 +742,7 @@ def create_first_invoice(lines: list[dict], total_cents: int, practice: str, ema
         raise StripeError("Stripe invoices are only created in test mode.")
     if total_cents <= 0:
         raise StripeError("Nothing is due.")
-    md = {"app": app, "submission_id": str(sub_id), "expected_cents": str(total_cents), **{k: str(v) for k, v in metadata.items() if v is not None}}
+    md = {"app": app, "submission_id": str(sub_id), "expected_cents": str(total_cents), **_chs(sub_id), **{k: str(v) for k, v in metadata.items() if v is not None}}
     if existing_invoice and re.fullmatch(r"in_[A-Za-z0-9]{8,80}", existing_invoice):
         try:
             inv = stripe_call("GET", f"/invoices/{existing_invoice}")
@@ -745,7 +754,7 @@ def create_first_invoice(lines: list[dict], total_cents: int, practice: str, ema
                 stripe_call("POST", f"/invoices/{existing_invoice}/void")
         except StripeError:
             pass
-    cust = ensure_customer(practice, email, existing_customer, {"app": app, "submission_id": str(sub_id)})
+    cust = ensure_customer(practice, email, existing_customer, {"app": app, "submission_id": str(sub_id), **_chs(sub_id)})
     inv = stripe_call("POST", "/invoices", {
         "customer": cust["id"], "currency": "usd", "collection_method": "send_invoice", "days_until_due": 0,
         "auto_advance": False, "pending_invoice_items_behavior": "exclude",

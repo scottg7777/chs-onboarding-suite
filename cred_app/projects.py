@@ -142,7 +142,7 @@ GRID_COLUMNS = ("id", "project_code", "practice_name", "products", "status", "ae
                 "consulting_lead", "credentialing_lead", "rcm_lead", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email",
                 "contact_name", "contact_email", "contact_phone", "kickoff_date", "target_go_live", "eta",
                 "first_payment_status", "deal_id", "hubspot_deal_id", "legal_name", "notes", "created_at", "updated_at", "updated_by") \
-    + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier",)
+    + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier", "chs_customer_id", "hubspot_company_id")
 DATE_FIELDS = ("kickoff_date", "target_go_live", "eta") + SIGNED_FIELDS
 EMAIL_FIELDS = ("ae_email", "pm_email", "consulting_manager_email", "cred_manager_email", "rcm_manager_email", "contact_email")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[A-Za-z]{2,}$")
@@ -213,6 +213,8 @@ def ensure_schema() -> None:
         for col in ("reply_to", "message_id"):
             if col not in have:
                 c.execute(f"ALTER TABLE suite_project_notifications ADD COLUMN {col} TEXT")
+    from . import chs_ids
+    chs_ids.ensure_schema()
     retier_all()        # tags rows created before the tier existed (or whose TCV / products changed outside patch / add)
 
 
@@ -1134,7 +1136,7 @@ def sync_feed() -> list[dict]:
             "consulting_lead", "consulting_lead_assigned_at", "credentialing_lead", "credentialing_lead_assigned_at",
             "rcm_lead", "rcm_lead_assigned_at", "consulting_lead_assigned_by", "credentialing_lead_assigned_by", "rcm_lead_assigned_by",
             "consulting_lead_verified", "credentialing_lead_verified", "rcm_lead_verified", "kickoff_date", "target_go_live", "eta", "first_payment_status", "is_test",
-            "created_at", "updated_at") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier",) + tuple(MANAGER_COL.values())
+            "created_at", "updated_at", "chs_customer_id", "hubspot_company_id") + COUNT_FIELDS + MONEY_FIELDS + SIGNED_FIELDS + ("project_tier",) + tuple(MANAGER_COL.values())
     return [dict({k: r.get(k) for k in keep}, leads_needed=leads_needed(r), cc_address=cc_address(r["id"])) for r in rows]
 
 

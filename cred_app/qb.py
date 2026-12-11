@@ -189,7 +189,8 @@ def customer_payload(row: dict, ident: dict) -> dict:
                          "PrimaryPhone": {"FreeFormNumber": _s(ident.get("contact_phone"), 30)},
                          "BillAddr": {"Line1": _s(addr.get("street1")), "Line2": _s(addr.get("street2")), "City": _s(addr.get("city")),
                                       "CountrySubDivisionCode": _s(addr.get("state")), "PostalCode": _s(addr.get("zip")), "Country": "USA"},
-                         "Notes": f"Continuant Healthcare Solutions project {row['project_code']}"}}
+                         "Notes": f"Continuant Healthcare Solutions project {row['project_code']}"
+                                  + (f"; CHS Customer ID {row['chs_customer_id']}" if row.get("chs_customer_id") else "")}}
 
 
 def invoice_payload(row: dict, inv: dict, email: str) -> dict:
