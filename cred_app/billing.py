@@ -95,6 +95,8 @@ def due_from_rule(rule: str, anchor: dt.date, today: dt.date) -> tuple[str | Non
     if m:
         n = int(m.group(1))
         return _add_months(anchor, n).isoformat(), f"Due {n} month{'s' if n != 1 else ''} after signing"
+    if rule == "on_project_complete":
+        return None, "Due when the project is complete"
     if rule in ("", "upon_acceptance", "upon_signing", "upon_receipt", "immediately", "upfront", "up_front"):
         return today.isoformat(), "Due now"
     return today.isoformat(), "Due now"
@@ -312,6 +314,34 @@ def _first_deposit(terms: dict) -> tuple[float | None, str, dict | None]:
     return None, "none", None
 
 
+# Scott 2026-12-11: when the only deposit term is the MSA's "25-30% deposit" range (no proposal plan and no
+# "due upon signature"), default the deposit to the low end of the range (25%). The balance is due when the project is complete.
+DEFAULT_DEPOSIT_PERCENT = 25.0
+
+
+def msa_deposit_range(terms: dict) -> dict | None:
+    """The MSA deposit-range term (percent_min != percent_max), if any."""
+    return next((x for x in ((terms or {}).get("items") or []) if isinstance(x, dict) and x.get("kind") == "deposit"
+                 and x.get("percent_min") and x.get("percent_max") and x.get("percent_min") != x.get("percent_max")), None)
+
+
+def deposit_default_percent(terms: dict, recap: dict | None = None, setup_cents: int = 0) -> float | None:
+    """DEFAULT_DEPOSIT_PERCENT when the deposit-range default applies (range present, no payment plan, no 'due upon signature'),
+    else None. Shared by first_payment() and build_schedule() so the customer invoice and the schedule / QuickBooks plan agree."""
+    terms = terms or {}
+    if _first_deposit(terms)[0] is not None or not msa_deposit_range(terms):
+        return None
+    blob = _terms_blob(terms, recap or {})
+    if _DUE_SIGNATURE.search(blob) or (setup_cents and _DUE_SIGNATURE_SHORT.search(blob) and "audit" in blob.lower()):
+        return None
+    lo = msa_deposit_range(terms).get("percent_min")
+    try:
+        lo = float(lo)
+    except (TypeError, ValueError):
+        lo = DEFAULT_DEPOSIT_PERCENT
+    return DEFAULT_DEPOSIT_PERCENT if abs(lo - DEFAULT_DEPOSIT_PERCENT) < 0.01 or not (0 < lo < 100) else lo
+
+
 def first_payment(recap: dict, today: dt.date | None = None, raw_terms: str = "", anchor: dt.date | None = None) -> dict:
     """Customer-facing first invoice: setup / initial installment only. Never includes monthly maintenance or RCM minimums.
 
@@ -346,17 +376,17 @@ def first_payment(recap: dict, today: dt.date | None = None, raw_terms: str = ""
         if abs(pct - 100) < 0.05:
             first_cents, pct_used = setup_cents, 100.0
     elif deposit and not due_upon_signature:
-        # MSA "25-30% upon engagement" is a range, not a number we can invoice
-        first_cents, pct_used, reason = 0, 0.0, "ambiguous_deposit_range"
-        ambiguous = True
-        flags.append("Payment terms only name a 25–30% deposit range (MSA default), with no proposal-specific plan or "
-                     "'due upon signature' clause. First-payment amount was not guessed.")
+        # MSA "25-30% upon engagement" range: default to the low end (25%, Scott 2026-12-11); balance due at project completion
+        dp = deposit_default_percent(terms, recap, setup_cents) or DEFAULT_DEPOSIT_PERCENT
+        first_cents, pct_used, reason = int(round(setup_cents * dp / 100)), dp, "msa_deposit_default"
+        flags.append(f"Payment terms only name the MSA {deposit.get('percent_min'):g}–{deposit.get('percent_max'):g}% deposit range; "
+                     f"the first invoice uses the {dp:g}% default deposit and the balance is due when the project is complete.")
     elif any(x.get("kind") == "due_timing" and x.get("due") in ("upon_receipt", "upon_acceptance", "upon_signing") for x in (terms.get("items") or []) if isinstance(x, dict)):
         first_cents, pct_used, reason = setup_cents, 100.0, "due_upon_receipt"
     elif not terms.get("items") and not blob.strip():
-        first_cents, pct_used, reason = 0, 0.0, "missing_terms"
-        ambiguous = True
-        flags.append("No Qwilr payment terms are stored for this deal; first-payment due date/amount was not guessed.")
+        # No stored terms: the MSA / QuickBooks default "Due on receipt" applies to the full setup fee (Scott 2026-12-11)
+        first_cents, pct_used, reason = setup_cents, 100.0, "missing_terms_due_on_receipt"
+        flags.append("No Qwilr payment terms are stored for this deal; the full setup fee is invoiced due on receipt (MSA default).")
     else:
         # Default from MSA: invoices are due upon receipt → the full setup fee is the first invoice.
         first_cents, pct_used, reason = setup_cents, 100.0, "due_upon_receipt_default"
@@ -424,6 +454,9 @@ def first_payment_terms(terms: dict, recap: dict, reason: str, percent: float) -
         k = it.get("kind")
         if k == "payment_plan" and t and reason == "payment_plan":
             out.append(t)
+        elif k == "deposit" and reason == "msa_deposit_default":
+            out.append(f"Deposit: {percent:g}% of the project fee is due now (MSA deposit {it.get('percent_min'):g}–{it.get('percent_max'):g}%, "
+                       f"{percent:g}% default). The balance is due when the project is complete.")
         elif k == "due_timing" and t and "upon receipt" in t.lower():
             out.append(t)
         elif k in ("discount", "quick_pay") and t and re.search(r"quick[\s-]*pay", t, re.I):
@@ -463,6 +496,11 @@ def build_schedule(recap: dict, anchor: dt.date, today: dt.date, project_label: 
             if abs(sum(p for p, _ in deps) - 100) > 0.5:
                 notes.append(f"Payment plan percentages add up to {sum(p for p, _ in deps):g}%, not 100%; the schedule uses 100% due now. Please review.")
                 deps = []
+        if not deps and not plan:
+            dp = deposit_default_percent(terms, recap, one_time)
+            if dp:
+                deps = [(dp, "upon_acceptance"), (round(100 - dp, 4), "on_project_complete")]
+                notes.append(f"Only the MSA deposit range is stated: {dp:g}% deposit due now (default), balance due when the project is complete.")
         if not deps:
             deps = [(100.0, "upon_acceptance")]
             if not plan:

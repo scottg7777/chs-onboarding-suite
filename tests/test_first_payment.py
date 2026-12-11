@@ -98,15 +98,17 @@ def test_first_payment_math_for_known_deal_shapes():
     assert w["lines"] == [] and w["quick_pay"] is None and w["terms"] == []
 
     u = billing.first_payment(TUCSON, TODAY)
-    assert u["ambiguous"] and u["reason"] == "missing_terms" and u["setup_cents"] == 600000 and u["first_cents"] == 0
-    assert not u["available"]
+    # no stored terms -> full setup fee due on receipt (MSA default, Scott 2026-12-11)
+    assert not u["ambiguous"] and u["reason"] == "missing_terms_due_on_receipt" and u["setup_cents"] == 600000 and u["first_cents"] == 600000
+    assert u["available"]
 
 
-def test_ambiguous_deposit_range_is_not_guessed():
+def test_deposit_range_defaults_to_25_percent():
     rec = {"line_items": [{"name": "New Practice Contracting", "qty": 1, "unit_price": 4000, "line_total": 4000, "billing_type": "one-time"}],
            "one_time_total": 4000, "payment_terms": {"items": [DEPOSIT_RANGE]}}
     fp = billing.first_payment(rec, TODAY)
-    assert fp["ambiguous"] and fp["first_cents"] == 0 and not fp["available"]
+    assert not fp["ambiguous"] and fp["available"] and fp["reason"] == "msa_deposit_default"
+    assert fp["first_cents"] == 100000 and fp["percent"] == 25
     assert any("25" in f and "30" in f for f in fp["flags"])
 
 

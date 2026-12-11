@@ -197,6 +197,14 @@ def maybe_confirm(it: dict, snap: dict) -> dict:
                 projects.refresh_after_payment(it)    # no-op unless the intake already has a v2 project (never backfills)
         except Exception:
             pass
+        # Verification runs only: a TEST intake confirmed while GENESIS_FORCE_TEST was off never got an outbox row.
+        # With the flag on, re-enqueue it here (idempotent; real intakes are never touched by this branch).
+        try:
+            from . import genesis
+            if it.get("is_test") and genesis.force_test():
+                genesis.enqueue(it)
+        except Exception:
+            pass
         return snap
     ts = intake.iso(intake.now())
     db.execute("UPDATE intake_deals SET customer_confirmed_at = ?, updated_at = ? WHERE id = ? AND customer_confirmed_at IS NULL",

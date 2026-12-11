@@ -129,7 +129,8 @@ def invoice_plan(recap: dict, project_code: str, anchor: dt.date, today: dt.date
     else:
         n = len(one_rows)
         for r in one_rows:
-            due = r["due_date"] or today.isoformat()
+            on_complete = r.get("due_rule") == "on_project_complete" and r["seq"] > 1
+            due = (project_complete_on if on_complete else r["due_date"]) or (None if on_complete else today.isoformat())
             parts = _split(setup, r["amount_cents"], one_total) if setup else []
             suffix = f" ({r['amount_cents'] * 100 / one_total:.4g}% installment {r['seq']} of {n})" if n > 1 and one_total else ""
             lines = [_line_payload(x, x["_due"], suffix, setup_item()) for x in parts if x["_due"]] or [
@@ -137,7 +138,7 @@ def invoice_plan(recap: dict, project_code: str, anchor: dt.date, today: dt.date
                  "SalesItemLineDetail": {"ItemRef": {"name": setup_item()}, "Qty": 1, "UnitPrice": dollars(r["amount_cents"])}}]
             invoices.append({"key": f"invoice:{r['seq']}", "seq": r["seq"], "doc_number": f"{project_code}-{r['seq']}",
                              "txn_date": today.isoformat() if r["seq"] == 1 else due, "due_date": due,
-                             "not_before": None if r["seq"] == 1 else due, "total_cents": r["amount_cents"], "lines": lines,
+                             "not_before": None if r["seq"] == 1 else due, "on_complete": on_complete, "total_cents": r["amount_cents"], "lines": lines,
                              "memo": (f"Payment {r['seq']} of {n} for the setup / one-time fees in your signed agreement ({r['label']})." if n > 1
                                       else "Setup / one-time fees from your signed agreement.")})
     rec = None
@@ -296,7 +297,7 @@ def sync_project(row: dict, it: dict | None) -> dict:
     for inv in plan["invoices"]:
         nb = inv.get("not_before")
         res[inv["key"]] = _upsert(pid, iid, inv["key"], "invoice", "customer", invoice_payload(row, inv, email),
-                                  "waiting" if nb and nb > today else "pending", nb)
+                                  "waiting" if (nb and nb > today) or (inv.get("on_complete") and not nb) else "pending", nb)
     if plan["recurring"]:
         r = plan["recurring"]
         res["recurring"] = _upsert(pid, iid, "recurring", "recurring", "customer", recurring_payload(row, r, email),
