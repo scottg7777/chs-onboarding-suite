@@ -27,6 +27,16 @@ WHEN NEW.chs_customer_id IS NULL AND COALESCE(NEW.hubspot_deal_id, '') != '' BEG
                                                  AND chs_customer_id IS NOT NULL ORDER BY id LIMIT 1)
   WHERE id = NEW.id AND chs_customer_id IS NULL;
 END;
+CREATE TRIGGER IF NOT EXISTS trg_chs_company_intake_to_project AFTER UPDATE OF hubspot_company_id ON intake_deals
+WHEN NEW.hubspot_company_id IS NOT NULL BEGIN
+  UPDATE suite_projects SET hubspot_company_id = NEW.hubspot_company_id WHERE intake_id = NEW.id AND hubspot_company_id IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_chs_company_project_from_hs AFTER INSERT ON suite_projects
+WHEN NEW.hubspot_company_id IS NULL AND COALESCE(NEW.hubspot_deal_id, '') != '' BEGIN
+  UPDATE suite_projects SET hubspot_company_id = (SELECT hubspot_company_id FROM intake_deals WHERE hubspot_deal_id = NEW.hubspot_deal_id
+                                                    AND hubspot_company_id IS NOT NULL ORDER BY id LIMIT 1)
+  WHERE id = NEW.id AND hubspot_company_id IS NULL;
+END;
 CREATE TRIGGER IF NOT EXISTS trg_chs_intake_to_project AFTER UPDATE OF chs_customer_id ON intake_deals
 WHEN NEW.chs_customer_id IS NOT NULL BEGIN
   UPDATE suite_projects SET chs_customer_id = NEW.chs_customer_id WHERE intake_id = NEW.id AND chs_customer_id IS NULL;
@@ -66,9 +76,21 @@ def for_submission(sub_id) -> str | None:
         return None
 
 
+def company_for_submission(sub_id) -> str | None:
+    """HubSpot Company ID (pt555u: original HubSpot company record id) for a submission through its intake."""
+    try:
+        ensure_schema()
+        r = db.one("SELECT hubspot_company_id FROM intake_deals WHERE host_submission_id = ? OR rcm_submission_id = ? ORDER BY id LIMIT 1",
+                   (int(sub_id), int(sub_id)))
+        return (r or {}).get("hubspot_company_id") or None
+    except Exception:
+        return None
+
+
 def stripe_md(sub_id) -> dict:
-    v = for_submission(sub_id)
-    return {"chs_customer_id": v} if v else {}
+    """Stripe metadata: chs_customer_id + hubspot_company_id when known (never raises)."""
+    v, comp = for_submission(sub_id), company_for_submission(sub_id)
+    return {**({"chs_customer_id": v} if v else {}), **({"hubspot_company_id": comp} if comp else {})}
 
 
 def set_ids(items: list, actor: str = "sync:chs-ids") -> dict:

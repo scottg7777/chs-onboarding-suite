@@ -18,7 +18,7 @@
     ["project_cents", "Project $", { kind: "money", num: true }], ["first_pmt_cents", "First Pmt", { kind: "money", num: true }], ["mrr_est_cents", "MRR Est. $", { kind: "money", num: true }],
     ["first_payment_status", "First payment", { ro: true }], ["message_count", "Emails", { ro: true, num: true }],
     ["contact_name", "Customer contact"], ["contact_email", "Contact email"], ["contact_phone", "Contact phone"],
-    ["deal_id", "Deal id"], ["hubspot_deal_id", "HubSpot deal"], ["chs_customer_id", "CHS Customer ID"], ["hubspot_company_id", "HubSpot company"], ["legal_name", "Legal name"], ["notes", "Notes"],
+    ["deal_id", "Deal id"], ["hubspot_deal_id", "HubSpot deal"], ["chs_customer_id", "CHS Customer ID"], ["hubspot_company_id", "HubSpot Company ID"], ["legal_name", "Legal name"], ["notes", "Notes"],
     ["created_at", "Created", { ro: true, kind: "ts" }], ["updated_at", "Updated", { ro: true, kind: "ts" }], ["updated_by", "Updated by", { ro: true }],
   ];
   let ROWS = [], META = {}, sortKey = "project_code", sortDir = -1, sel = null, editing = null;

@@ -33,6 +33,24 @@ def test_chs_ids_merge_only_and_exposed():
         adm.delete(f"/cred/api/admin/projects/{p['id']}", params={"confirm": "DELETE"}, headers=STAFF)
 
 
+def test_company_id_fill_is_merge_only():
+    adm, s = _admin(), _sync()
+    p = adm.post("/cred/api/admin/projects", json={"fields": {"practice_name": "Synthetic Company Id Clinic", "products": "credentialing"}}, headers=STAFF).json()
+    try:
+        meta = adm.get("/cred/api/admin/projects").json()
+        assert "hubspot_company_id" in meta["columns"]
+        r = s.post("/api/sync/chs-ids", json={"items": [{"project_id": p["id"], "chs_customer_id": "CHS-T09911", "hubspot_company_id": "900001"}]}).json()
+        assert r["company_filled"] == 1
+        r2 = s.post("/api/sync/chs-ids", json={"items": [{"project_id": p["id"], "chs_customer_id": "CHS-T09911", "hubspot_company_id": "900002"}]}).json()
+        assert r2["company_filled"] == 0                                                   # never overwritten
+        feed = next(x for x in s.get("/api/sync/projects").json()["projects"] if x["id"] == p["id"])
+        assert feed["hubspot_company_id"] == "900001"
+    finally:
+        adm.delete(f"/cred/api/admin/projects/{p['id']}", params={"confirm": "DELETE"}, headers=STAFF)
+
+
 def test_stripe_md_helper_never_raises():
     from cred_app import billing
     assert billing._chs(10 ** 9) == {} or isinstance(billing._chs(10 ** 9), dict)
+    from cred_app import chs_ids
+    assert chs_ids.company_for_submission(10 ** 9) is None

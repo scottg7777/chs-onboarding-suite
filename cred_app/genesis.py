@@ -220,7 +220,7 @@ def build(it: dict) -> tuple[dict, dict]:
     pay = milestone.payment_status(M.payments_public(sid), it)
     products = intake.products(it)
     note = (f"Created by the CHS Onboarding Suite when the customer reached the Project Created milestone. "
-            f"CHS Customer ID: {it.get('chs_customer_id') or 'n/a'}. HubSpot company id: {it.get('hubspot_company_id') or 'n/a'}. "
+            f"CHS Customer ID: {it.get('chs_customer_id') or 'n/a'}. HubSpot Company ID: {it.get('hubspot_company_id') or 'n/a'}. "
             f"Deal id: {it.get('deal_id') or 'n/a'}. HubSpot deal id: {it.get('hubspot_deal_id') or 'n/a'}. Intake id: {it['id']}. "
             f"Products sold: {', '.join(products) or 'n/a'}. First payment: {pay.get('label') or 'n/a'}.")
     project = {
